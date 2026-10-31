@@ -1,0 +1,28 @@
+CC ?= cc
+CFLAGS ?= -std=c11 -Wall -Wextra -Werror
+
+.PHONY: test clean
+test: test_protocol test_manager test_dns test_storage test_sdtest
+
+test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h
+	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c -o $@
+	./$@
+
+test_manager: test_manager.c ../../src/mesh_protocol.c ../../src/mesh_manager.c
+	$(CC) $(CFLAGS) -I../../src test_manager.c ../../src/mesh_protocol.c ../../src/mesh_manager.c -o $@
+	./$@
+
+test_dns: test_dns.c ../../src/mesh_dns.c ../../src/mesh_dns.h
+	$(CC) $(CFLAGS) -I../../src test_dns.c ../../src/mesh_dns.c -o $@
+	./$@
+
+test_storage: test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c
+	$(CC) $(CFLAGS) -I../../src test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c -o $@
+	./$@
+
+test_sdtest: test_sdtest.c ../../src/mesh_sdtest_core.c
+	$(CC) $(CFLAGS) -I../../src test_sdtest.c ../../src/mesh_sdtest_core.c -o $@
+	./$@
+
+clean:
+	rm -f test_protocol test_manager test_dns test_storage test_sdtest
