@@ -7,7 +7,7 @@ This is the working plan and the status record in one file. Every requirement
 carries a box you can tick. Nothing is ticked without the evidence named in
 Part 0.
 
-**Progress 2026-11-22:** 278 items — 52 done, 56 partial, 168 open, 2 rejected.
+**Progress 2026-11-22:** 279 items — 52 done, 57 partial, 168 open, 2 rejected.
 V1 gate: 1 of 21 passing (item 13); item 1 is partial. A frozen spec in C.1
 counts only where the item itself is a freeze/define deliverable; it never
 ticks an implementation item.
@@ -703,7 +703,7 @@ grep -c '^- \[ \]' MASTERLIST.md          # open
 
 | Date | Done | Partial | Open | Note |
 |---|---:|---:|---:|---|
-| 2026-11-22 | 52 | 56 | 168 | Baseline: audit table, platform pinned, v3 wire format frozen, host stub + CI added, bounded RX logging, non-fatal SPI errors. Recount after separating frozen-only items from implemented ones (relay box reopened, three Phase 0 freeze boxes ticked, previous-hop definition marked partial). |
+| 2026-11-22 | 52 | 57 | 168 | Baseline: audit table, platform pinned, v3 wire format frozen, host stub + CI added, bounded RX logging, non-fatal SPI errors. Recount after separating frozen-only items from implemented ones (relay box reopened, three Phase 0 freeze boxes ticked, previous-hop definition marked partial). |
 
 ## FINAL DEVELOPMENT RULE
 
