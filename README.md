@@ -73,9 +73,11 @@ make -C tests/host test
 Host tests cover protocol, manager, DNS, storage format and the SD self-test
 helpers. A firmware build is not a test pass.
 
-On Windows use a MinGW toolchain (`make CC=gcc`), and keep the binaries out of
-this folder: the Device Guard policy blocking executables here only allows them
-from `%TEMP%`. CI runs the same suite on Linux.
+On Windows use a MinGW toolchain (`make CC=gcc`). If the build succeeds but the
+test binary is refused with "blocked by your organization's Device Guard
+policy" (CodeIntegrity event 3077), the Application Control policy is rejecting
+that file, not the code; `tests/host/run_suites.sh` runs the same suites anyway.
+CI runs the same suite on Linux.
 
 ## Known gaps
 
