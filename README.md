@@ -1,1 +1,91 @@
-# Project-Meshroom
+# MeshRoom
+
+Offline LoRa chat mesh. Each node is an ESP32-S3 (N16R8) with an RA-02/SX1278
+radio at 433 MHz; phones join the node's WiFi AP and use the web UI.
+
+The governing plan is `MASTERLIST.md` (v1.7, tracked) — every requirement there
+carries a status box.
+
+## Wiring
+
+| Signal | ESP32-S3 GPIO |
+|---|---|
+| SX1278 SCK / MISO / MOSI | 12 / 13 / 11 |
+| SX1278 NSS / RST / DIO0 | 10 / 9 / 4 |
+| microSD CS / SCK / MOSI / MISO (SPI3) | 14 / 15 / 16 / 17 |
+| Factory-reset button | 0 |
+| RGB status LED | 48 |
+
+The radio and the SD card use separate SPI buses. DIO0 is polled, not used as
+an interrupt.
+
+## Build and flash
+
+PlatformIO with the ESP-IDF framework:
+
+```sh
+pio run                             # build
+pio run -t upload                   # flash over USB (does not erase NVS)
+pio device monitor                  # serial log, 115200
+```
+
+`partitions.csv`: NVS at `0x9000` (24 KiB), app at `0x10000` (4 MiB), 16 MB
+flash, QIO. Platform and ESP-IDF versions are not yet pinned (see master list
+Phase 0).
+
+After editing `src/web/index.html`, regenerate the embedded UI:
+
+```sh
+python src/web/build_asset.py
+```
+
+## First boot
+
+The node starts the `Project Meshroom - Setup` AP at `192.168.4.1`. The setup
+wizard stores Node ID (1-9999) and Display Name in NVS, then reboots. A
+configured node advertises `Project Meshroom - <node id>` with a WPA2-PSK AP
+whose passphrase is generated once and printed to the serial console only.
+
+If NVS is unreadable the node stays in storage error and the radio stays off;
+it never erases NVS by itself. Recovery from that state needs a deliberate
+full-flash erase and reflash.
+
+## HTTP API
+
+`GET /api/state`, `GET /api/messages?since=`, `GET /api/logs`,
+`GET /api/storage/test`, `POST /api/send`, `POST /api/name`,
+`POST /api/setup` (unconfigured only), `POST /api/storage/test`,
+`POST /api/factory-reset`.
+
+## Storage
+
+NVS holds identity. The microSD card (`/sdcard/meshroom/`) holds message
+history and diagnostics as CRC32-prefixed JSON Lines, with bounded segment
+rotation. A missing or failed card degrades to RAM-only history and sets a
+persistence-gap marker; messaging keeps working.
+
+## Tests
+
+```sh
+make -C tests/host test
+```
+
+Host tests cover protocol, manager, DNS, storage format and the SD self-test
+helpers. A firmware build is not a test pass.
+
+## Known gaps
+
+Carried over from the retired plans, mapped to where the master list handles
+them:
+
+- No relay: delivery is single hop (V1 Phase 2).
+- No packet encryption (V1 Phase 3, AES-256-GCM with per-node nonce prefix).
+- The outbox is RAM-only, so an unconfirmed message is lost on reboot
+  (V2 Phase 7 defines durable queues).
+- Recovered history is stamped with the current uptime, so its timestamps read
+  as boot time; per-node arrival order is preserved.
+- Duplicate cache holds 16 entries; the master list requires 8192 with a
+  10-minute expiry.
+- `spi_device_transmit` has no timeout, so a stuck bus stalls the radio task.
+  Transient errors are logged and counted instead of aborting the node.
+- Platform and ESP-IDF versions are not pinned yet (V1 Phase 0).

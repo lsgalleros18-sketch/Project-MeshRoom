@@ -82,6 +82,96 @@ int main(void)
     assert(ack_attempts == 0 && mesh_tx_select(true, true, ack_attempts) == MESH_TX_ACK);
     assert(mesh_tx_select(false, true, MESH_ACK_PRIORITY_BURST) == MESH_TX_ACK);
     assert(mesh_tx_select(false, false, 0) == MESH_TX_NONE);
+
+    /* D1: an ACK deadline must retry, then fail and free the slot exactly once. */
+    mesh_manager_init(&manager, 4242);
+    slot = mesh_manager_reserve(&manager, "1", "2", body, sizeof(body), &id);
+    assert(slot >= 0);
+    manager.pending[slot].local_handle = 0x11223344U;
+    mesh_manager_commit(&manager, (size_t)slot);
+    assert(manager.pending[slot].retry_count == 1);
+    mesh_manager_tx_done(&manager, id, 1000);
+
+    mesh_expire_result_t expired[MESH_PENDING_CAPACITY];
+    /* Nothing expires before the first window closes. */
+    assert(mesh_manager_expire(&manager, 1000 + MESH_ACK_TIMEOUT_MS - 1, expired,
+                               MESH_PENDING_CAPACITY) == (size_t)0);
+    assert(manager.pending[slot].state == MESH_SLOT_PENDING);
+
+    /* Attempt 1 times out after 2 s: re-queue, keep the slot, keep the payload. */
+    assert(mesh_manager_expire(&manager, 1000 + MESH_ACK_TIMEOUT_MS, expired,
+                               MESH_PENDING_CAPACITY) == (size_t)1);
+    assert(expired[0].retry && expired[0].slot == (size_t)slot && expired[0].message_id == id);
+    assert(expired[0].local_handle == 0x11223344U);
+    assert((size_t)expired[0].payload_length == sizeof(body));
+    assert(memcmp(expired[0].payload, body, sizeof(body)) == 0);
+    assert(strcmp(expired[0].source, "1") == 0 && strcmp(expired[0].destination, "2") == 0);
+    assert(manager.pending[slot].state == MESH_SLOT_QUEUED && manager.pending[slot].retry_count == 2);
+
+    /* Attempt 2 times out after a further 4 s. */
+    mesh_manager_tx_done(&manager, id, 3000);
+    assert(mesh_manager_expire(&manager, 3000 + 4000 - 1, expired,
+                               MESH_PENDING_CAPACITY) == (size_t)0);
+    assert(mesh_manager_expire(&manager, 3000 + 4000, expired,
+                               MESH_PENDING_CAPACITY) == (size_t)1);
+    assert(expired[0].retry && manager.pending[slot].retry_count == 3);
+
+    /* Attempt 3 is the last: fail after a further 8 s and hold no slot. */
+    mesh_manager_tx_done(&manager, id, 7000);
+    assert(mesh_manager_expire(&manager, 7000 + 8000 - 1, expired,
+                               MESH_PENDING_CAPACITY) == (size_t)0);
+    assert(mesh_manager_expire(&manager, 7000 + 8000, expired,
+                               MESH_PENDING_CAPACITY) == (size_t)1);
+    assert(!expired[0].retry && expired[0].local_handle == 0x11223344U);
+    assert(manager.pending[slot].state == MESH_SLOT_FAILED);
+    mesh_manager_release(&manager, (size_t)slot);
+    assert(manager.pending[slot].state == MESH_SLOT_FREE);
+    /* A released slot is never reported again. */
+    assert(mesh_manager_expire(&manager, 1000000, expired, MESH_PENDING_CAPACITY) == (size_t)0);
+    /* The freed slot is immediately reusable: the next send is accepted. */
+    assert(mesh_manager_reserve(&manager, "1", "2", body, sizeof(body), &id) >= 0);
+
+    /* Eight unacknowledged messages must not wedge the table once expired. */
+    mesh_manager_init(&manager, 7);
+    for (size_t i = 0; i < (size_t)MESH_PENDING_CAPACITY; ++i) {
+        int reserved = mesh_manager_reserve(&manager, "1", "2", body, sizeof(body), &id);
+        assert(reserved >= 0);
+        mesh_manager_commit(&manager, (size_t)reserved);
+        mesh_manager_tx_done(&manager, id, 0);
+    }
+    assert(mesh_manager_reserve(&manager, "1", "2", body, sizeof(body), &id) == -2);
+    assert(mesh_manager_expire(&manager, MESH_ACK_TIMEOUT_MS, expired,
+                               MESH_PENDING_CAPACITY) == (size_t)MESH_PENDING_CAPACITY);
+    for (size_t i = 0; i < (size_t)MESH_PENDING_CAPACITY; ++i) {
+        assert(expired[i].retry);
+        /* Re-queue failure must keep the slot, not leak it. */
+        mesh_manager_defer(&manager, expired[i].slot, MESH_ACK_TIMEOUT_MS);
+        assert(manager.pending[expired[i].slot].state == MESH_SLOT_PENDING);
+    }
+
+    /* An acknowledged message never expires. */
+    mesh_manager_init(&manager, 11);
+    slot = mesh_manager_reserve(&manager, "1", "5", body, sizeof(body), &id);
+    assert(slot >= 0);
+    mesh_manager_commit(&manager, (size_t)slot);
+    mesh_manager_tx_done(&manager, id, 500);
+    mesh_packet_t good_ack = {.type = MESH_TYPE_ACK, .message_id = id};
+    (void)strcpy(good_ack.source, "5");
+    (void)strcpy(good_ack.destination, "1");
+    assert(mesh_manager_ack(&manager, "1", &good_ack, NULL));
+    assert(mesh_manager_expire(&manager, 1000000, expired, MESH_PENDING_CAPACITY) == (size_t)0);
+
+    /* Capacity zero must never transition a slot. */
+    mesh_manager_init(&manager, 13);
+    slot = mesh_manager_reserve(&manager, "1", "2", body, sizeof(body), &id);
+    assert(slot >= 0);
+    mesh_manager_commit(&manager, (size_t)slot);
+    mesh_manager_tx_done(&manager, id, 0);
+    assert(mesh_manager_expire(&manager, 100000, expired, 0) == (size_t)0);
+    assert(manager.pending[slot].state == MESH_SLOT_PENDING);
+
+    /* Broadcasts never occupy a pending slot, so they cannot leak one. */
+    assert(mesh_manager_reserve(&manager, "1", "*", body, sizeof(body), &id) < 0);
     return 0;
 }
 

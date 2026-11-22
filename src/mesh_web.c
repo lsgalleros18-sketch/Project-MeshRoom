@@ -31,6 +31,8 @@ extern const size_t web_app_gz_size;
 #define NVS_NS "meshroom"
 #define MAX_BODY 512
 #define MAX_CLIENTS 4
+/* WPA2-PSK accepts 8 to 63 printable ASCII characters. */
+#define AP_PASSWORD_LEN 16
 #define HISTORY_CAPACITY 100
 #define STORE_EVENT_CAPACITY 16
 #define STATUS_CAPACITY 16
@@ -41,6 +43,7 @@ static SemaphoreHandle_t s_storage_lock;
 static mesh_boot_state_t s_boot_state;
 static char s_node_id[5], s_name[MESH_MAX_NAME_BYTES+1], s_radio[40]="Not started (setup required)";
 static char s_ssid[33];
+static char s_ap_password[AP_PASSWORD_LEN + 1];
 static uint8_t s_radio_version;
 static uint32_t s_boot_id;
 static bool s_factory_reset_pending;
@@ -444,6 +447,51 @@ static void dns_task(void *unused)
         if(length)sendto(fd,response,length,0,(struct sockaddr *)&peer,peer_len);
     }
 }
+static void generate_ap_password(void)
+{
+    /* No 0/O or 1/l/I: the passphrase may be read off a serial console by hand. */
+    static const char alphabet[] =
+        "abcdefghijkmnpqrstuvwxyz23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    for (size_t i = 0; i < (size_t)AP_PASSWORD_LEN; ++i)
+        s_ap_password[i] = alphabet[esp_random() % (sizeof(alphabet) - 1U)];
+    s_ap_password[AP_PASSWORD_LEN] = '\0';
+}
+
+/*
+ * The AP passphrase is a per-device secret generated here and kept in NVS.
+ * Anything derived from the MAC address, the node ID or a compiled-in constant
+ * is public information, so it identifies the device without authenticating
+ * anyone. NVS is erased by a factory reset, which therefore rotates it.
+ */
+static void load_or_create_ap_password(void)
+{
+    nvs_handle_t handle = 0;
+    size_t length = sizeof(s_ap_password);
+    bool created = false;
+
+    if (nvs_open(NVS_NS, NVS_READWRITE, &handle) != ESP_OK) {
+        generate_ap_password();
+        ESP_LOGW(TAG, "NVS unavailable; AP password changes on every boot");
+        return;
+    }
+
+    if (nvs_get_str(handle, "ap_password", s_ap_password, &length) != ESP_OK ||
+        strlen(s_ap_password) < 8) {
+        generate_ap_password();
+        if (nvs_set_str(handle, "ap_password", s_ap_password) == ESP_OK &&
+            nvs_commit(handle) == ESP_OK) {
+            created = true;
+        } else {
+            ESP_LOGW(TAG, "AP password could not be saved; it changes on every boot");
+        }
+    }
+    nvs_close(handle);
+
+    /* Printed once, when the passphrase is created. A factory reset erases NVS,
+     * so the next boot creates and prints a new one. Never logged elsewhere. */
+    if (created) ESP_LOGW(TAG, "AP password created: %s", s_ap_password);
+}
+
 static esp_err_t web_start(void)
 {
     static const httpd_uri_t uris[]={{.uri="/",.method=HTTP_GET,.handler=index_handler},{.uri="/generate_204",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/hotspot-detect.html",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/connecttest.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/ncsi.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/api/state",.method=HTTP_GET,.handler=state_handler},{.uri="/api/messages",.method=HTTP_GET,.handler=messages_handler},{.uri="/api/send",.method=HTTP_POST,.handler=send_handler},{.uri="/api/setup",.method=HTTP_POST,.handler=setup_handler},{.uri="/api/name",.method=HTTP_POST,.handler=name_handler},{.uri="/api/storage/test",.method=HTTP_GET,.handler=storage_test_status_handler},{.uri="/api/storage/test",.method=HTTP_POST,.handler=storage_test_start_handler},{.uri="/api/logs",.method=HTTP_GET,.handler=logs_handler},{.uri="/api/factory-reset",.method=HTTP_POST,.handler=factory_reset_handler}};
@@ -469,12 +517,17 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
             nvs_close(h);
         } else if(e==ESP_ERR_NVS_NOT_FOUND)s_boot_state=MESH_BOOT_UNCONFIGURED;else s_boot_state=MESH_BOOT_STORAGE_ERROR;
     }
+    load_or_create_ap_password();
     esp_netif_init(); if(esp_event_loop_create_default()!=ESP_OK)return ESP_FAIL; s_ap_netif=esp_netif_create_default_wifi_ap();if(!s_ap_netif)return ESP_FAIL;
     if(s_boot_state!=MESH_BOOT_CONFIGURED){uint8_t offer_dns=1;esp_err_t dns_option=esp_netif_dhcps_option(s_ap_netif,ESP_NETIF_OP_SET,ESP_NETIF_DOMAIN_NAME_SERVER,&offer_dns,sizeof(offer_dns));if(dns_option!=ESP_OK)ESP_LOGW(TAG,"could not offer AP DNS address: %s",esp_err_to_name(dns_option));}
     wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();if((e=esp_wifi_init(&cfg))!=ESP_OK)return e;
     wifi_config_t ap={0}; const char *ssid="Project Meshroom - Setup"; if(s_boot_state==MESH_BOOT_CONFIGURED){snprintf(s_ssid,sizeof(s_ssid),"Project Meshroom - %s",s_node_id);ssid=s_ssid;} else snprintf(s_ssid,sizeof(s_ssid),"Project Meshroom - Setup");
     if(strlen(ssid)>32)return ESP_ERR_INVALID_SIZE;
-    memcpy(ap.ap.ssid,ssid,strlen(ssid));ap.ap.ssid_len=(uint8_t)strlen(ssid);ap.ap.max_connection=MAX_CLIENTS;ap.ap.authmode=WIFI_AUTH_OPEN;
+    memcpy(ap.ap.ssid,ssid,strlen(ssid));ap.ap.ssid_len=(uint8_t)strlen(ssid);ap.ap.max_connection=MAX_CLIENTS;
+    /* An open AP let anyone in range reach the reset, setup, rename and send
+     * endpoints. Association now requires the per-device passphrase. */
+    ap.ap.authmode=WIFI_AUTH_WPA2_PSK;
+    memcpy(ap.ap.password,s_ap_password,strlen(s_ap_password));
     if((e=esp_wifi_set_mode(WIFI_MODE_AP))!=ESP_OK||(e=esp_wifi_set_config(WIFI_IF_AP,&ap))!=ESP_OK||(e=esp_wifi_start())!=ESP_OK)return e;
     if((e=web_start())!=ESP_OK)return e;
     if(s_boot_state!=MESH_BOOT_CONFIGURED&&xTaskCreate(dns_task,"mesh_dns",3072,NULL,4,NULL)!=pdPASS)ESP_LOGW(TAG,"captive DNS task unavailable; use http://192.168.4.1");

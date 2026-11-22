@@ -282,6 +282,21 @@ static void mesh_on_ack(const mesh_packet_t *packet, const char *local_id)
  * SPI REGISTER ACCESS
  * ============================================================ */
 
+static uint32_t s_spi_error_count;
+
+/* A transient bus error must not panic the node and lose RAM history. */
+static esp_err_t sx127x_transmit(spi_transaction_t *transaction)
+{
+    esp_err_t err = spi_device_transmit(s_lora_spi, transaction);
+
+    if (err != ESP_OK && (++s_spi_error_count & 63U) == 1U) {
+        printf("[SPI ERROR] Radio transfer failed: %s (%u total)\n",
+               esp_err_to_name(err), (unsigned)s_spi_error_count);
+    }
+
+    return err;
+}
+
 static void sx127x_write_reg(uint8_t address, uint8_t value)
 {
     uint8_t tx[2] = {
@@ -294,9 +309,7 @@ static void sx127x_write_reg(uint8_t address, uint8_t value)
         .tx_buffer = tx
     };
 
-    ESP_ERROR_CHECK(
-        spi_device_transmit(s_lora_spi, &transaction)
-    );
+    (void)sx127x_transmit(&transaction);
 }
 
 static uint8_t sx127x_read_reg(uint8_t address)
@@ -314,9 +327,10 @@ static uint8_t sx127x_read_reg(uint8_t address)
         .rx_buffer = rx
     };
 
-    ESP_ERROR_CHECK(
-        spi_device_transmit(s_lora_spi, &transaction)
-    );
+    if (sx127x_transmit(&transaction) != ESP_OK) {
+        /* 0 reads as "no IRQ pending", which is the safe fallback here. */
+        return 0;
+    }
 
     return rx[1];
 }
@@ -340,9 +354,7 @@ static void sx127x_write_fifo(
         .tx_buffer = tx
     };
 
-    ESP_ERROR_CHECK(
-        spi_device_transmit(s_lora_spi, &transaction)
-    );
+    (void)sx127x_transmit(&transaction);
 }
 
 static void sx127x_read_fifo(
@@ -365,9 +377,9 @@ static void sx127x_read_fifo(
         .rx_buffer = rx
     };
 
-    ESP_ERROR_CHECK(
-        spi_device_transmit(s_lora_spi, &transaction)
-    );
+    if (sx127x_transmit(&transaction) != ESP_OK) {
+        return;
+    }
 
     /* The first received byte corresponds to the address phase. */
     memcpy(data, &rx[1], length);
@@ -426,7 +438,7 @@ static esp_err_t lora_init(void)
     gpio_set_level(LORA_RST_GPIO, 1);
     vTaskDelay(pdMS_TO_TICKS(20));
 
-    /* Initialize SPI2 with the pins selected for MeshRooom. */
+    /* Initialize SPI2 with the pins selected for MeshRoom. */
     spi_bus_config_t bus_config = {
         .mosi_io_num = LORA_MOSI_GPIO,
         .miso_io_num = LORA_MISO_GPIO,
@@ -667,20 +679,25 @@ static void handle_received_packet(
     bool broadcast = mesh_node_id_is_broadcast(parsed.destination);
     if (!broadcast && !mesh_node_id_equal(parsed.destination, local_id)) return;
     mesh_duplicate_decision_t decision = mesh_duplicate_decide(&s_duplicates, parsed.source, parsed.message_id, broadcast);
+    static uint32_t accepted_count;
+    static uint32_t duplicate_count;
     if (decision.deliver) {
-        printf("[RX] DATA received from %s, message ID %u, RSSI %d dBm\n", parsed.source, (unsigned)parsed.message_id, rssi_dbm);
         mesh_data_view_t message;
         if (!mesh_data_payload_decode(parsed.payload, parsed.payload_length, &message)) return;
-        printf("[MESSAGE] %.*s (Node ID: %s)\n", (int)message.name_length, message.name, parsed.source);
-        printf("[MESSAGE] %.*s\n", (int)message.text_length, message.text);
         char received_name[MESH_MAX_NAME_BYTES+1],received_text[MESH_MAX_PAYLOAD];
         memcpy(received_name,message.name,message.name_length);received_name[message.name_length]=0;
         memcpy(received_text,message.text,message.text_length);received_text[message.text_length]=0;
         mesh_web_incoming(parsed.source,parsed.destination,received_name,received_text);
-        printf("[RX] Message accepted\n");
         duplicate_add(parsed.source, parsed.message_id);
+        /* Contents stay out of the log; one bounded line per 64 accepted. */
+        if (((++accepted_count) & 63U) == 1U) {
+            printf("[RX] %u messages accepted; last from %s, RSSI %d dBm\n",
+                   (unsigned)accepted_count, parsed.source, rssi_dbm);
+        }
     } else if (decision.acknowledge) {
-        printf("[RX] Duplicate DATA ignored (ACK re-sent)\n");
+        if (((++duplicate_count) & 63U) == 1U) {
+            printf("[RX] %u duplicate DATA ignored (ACK re-sent)\n", (unsigned)duplicate_count);
+        }
     }
     if (decision.acknowledge) queue_ack(parsed.source, local_id, parsed.message_id);
 }
@@ -746,7 +763,7 @@ static bool valid_node_id(const char *id)
 
 static void print_help(void)
 {
-    printf("\nMeshRooom Serial Commands\n");
+    printf("\nMeshRoom Serial Commands\n");
     printf("-------------------------\n");
     printf("help                         Show this help\n");
     printf("id 1234                      (Configured identity is read-only)\n");
@@ -880,7 +897,7 @@ static void serial_cli_task(void *arg)
     bool line_overflow = false;
     bool previous_was_cr = false;
 
-    printf("\nMeshRooom LoRa test console ready.\n");
+    printf("\nMeshRoom LoRa test console ready.\n");
     print_help();
     printf("mesh> ");
     fflush(stdout);
@@ -958,6 +975,78 @@ static void serial_cli_task(void *arg)
 }
 
 /* ============================================================
+ * ACK DEADLINE HANDLING
+ *
+ * A direct message that is never acknowledged must not keep its pending slot.
+ * Expiry either re-queues the stored packet or fails it and frees the slot, so
+ * the pending table cannot fill up permanently.
+ * ============================================================ */
+
+static void mesh_expire_pending(void)
+{
+    mesh_expire_result_t expired[MESH_PENDING_CAPACITY];
+    uint32_t failed_handles[MESH_PENDING_CAPACITY];
+    size_t failed_count = 0;
+    size_t count;
+    uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000);
+
+    xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
+    count = mesh_manager_expire(&s_message_manager, now_ms, expired, MESH_PENDING_CAPACITY);
+
+    for (size_t i = 0; i < count; ++i) {
+        if (!expired[i].retry) {
+            printf("[TX] Gave up on message ID %u to %s after %u attempts\n",
+                   (unsigned)expired[i].message_id, expired[i].destination,
+                   (unsigned)MESH_MAX_TX_ATTEMPTS);
+            if (expired[i].local_handle) failed_handles[failed_count++] = expired[i].local_handle;
+            mesh_manager_release(&s_message_manager, expired[i].slot);
+            continue;
+        }
+
+        mesh_packet_t packet = {
+            .type = MESH_TYPE_DATA,
+            .message_id = expired[i].message_id,
+            .payload_length = expired[i].payload_length
+        };
+        snprintf(packet.source, sizeof(packet.source), "%s", expired[i].source);
+        snprintf(packet.destination, sizeof(packet.destination), "%s", expired[i].destination);
+        memcpy(packet.payload, expired[i].payload, expired[i].payload_length);
+
+        /* Same message ID and local handle: the retry must not create a new
+         * history record, so the web layer is not asked to reserve again. */
+        tx_item_t item = {
+            .message_id = expired[i].message_id,
+            .local_handle = expired[i].local_handle,
+            .type = MESH_TYPE_DATA,
+            .awaiting_ack = true
+        };
+
+        size_t length = 0;
+        if (!mesh_packet_serialize(&packet, item.bytes, sizeof(item.bytes), &length)) {
+            printf("[TX] Retry rebuild failed for message ID %u\n", (unsigned)expired[i].message_id);
+            mesh_manager_defer(&s_message_manager, expired[i].slot, now_ms);
+            continue;
+        }
+        item.length = (uint16_t)length;
+
+        if (xQueueSend(s_data_queue, &item, 0) != pdTRUE) {
+            /* Keep the slot occupied and retry after another full window. */
+            mesh_manager_defer(&s_message_manager, expired[i].slot, now_ms);
+            continue;
+        }
+        printf("[TX] Retrying message ID %u to %s (attempt %u of %u)\n",
+               (unsigned)expired[i].message_id, expired[i].destination,
+               (unsigned)s_message_manager.pending[expired[i].slot].retry_count,
+               (unsigned)MESH_MAX_TX_ATTEMPTS);
+    }
+
+    xSemaphoreGive(s_manager_mutex);
+
+    /* Reported after the manager mutex: the web layer takes its own locks. */
+    for (size_t i = 0; i < failed_count; ++i) mesh_web_tx_result(failed_handles[i], false, false);
+}
+
+/* ============================================================
  * RADIO TASK
  *
  * This task owns the radio after initialization.
@@ -1009,6 +1098,9 @@ static void radio_task(void *arg)
         /* RX handling always precedes nonblocking queue scheduling. */
         lora_poll_receive();
 
+        /* Turn expired ACK deadlines into a retry or a released slot. */
+        mesh_expire_pending();
+
         tx_item_t item;
         bool have_data = xQueuePeek(s_data_queue, &item, 0) == pdTRUE;
         bool have_ack = xQueuePeek(s_ack_queue, &item, 0) == pdTRUE;
@@ -1052,7 +1144,7 @@ void app_main(void)
 
     printf("\n");
     printf("====================================\n");
-    printf(" Project MeshRooom - LoRa Test\n");
+    printf(" Project MeshRoom - LoRa Test\n");
     printf(" ESP32-S3 + RA-01 SX1278\n");
     printf("====================================\n");
 

@@ -48,7 +48,12 @@ int mesh_manager_reserve(mesh_manager_t *manager, const char *source, const char
 
 void mesh_manager_commit(mesh_manager_t *manager, size_t slot)
 {
-    if (manager && slot < (size_t)MESH_PENDING_CAPACITY && manager->pending[slot].state == MESH_SLOT_RESERVED) manager->pending[slot].state = MESH_SLOT_QUEUED;
+    if (!manager || slot >= (size_t)MESH_PENDING_CAPACITY) return;
+    mesh_pending_entry_t *entry = &manager->pending[slot];
+    if (entry->state != MESH_SLOT_RESERVED) return;
+    entry->state = MESH_SLOT_QUEUED;
+    /* The queued packet is attempt 1; retries increment this further. */
+    entry->retry_count = 1;
 }
 
 void mesh_manager_release(mesh_manager_t *manager, size_t slot)
@@ -84,6 +89,59 @@ bool mesh_manager_ack(mesh_manager_t *manager, const char *local_id, const mesh_
         }
     }
     return false;
+}
+
+/* Attempt N waits MESH_ACK_TIMEOUT_MS << (N - 1): 2 s, 4 s, then 8 s. */
+static uint64_t ack_timeout_ms(uint8_t attempt)
+{
+    if (attempt <= 1) return MESH_ACK_TIMEOUT_MS;
+    unsigned shift = (unsigned)(attempt - 1);
+    if (shift > 3) shift = 3;
+    return (uint64_t)MESH_ACK_TIMEOUT_MS << shift;
+}
+
+size_t mesh_manager_expire(mesh_manager_t *manager, uint64_t now_ms,
+                           mesh_expire_result_t *out, size_t capacity)
+{
+    if (!manager || !out || capacity == 0) return 0;
+    size_t count = 0;
+    for (size_t i = 0; i < (size_t)MESH_PENDING_CAPACITY; ++i) {
+        if (count >= capacity) break;
+        mesh_pending_entry_t *entry = &manager->pending[i];
+        if (entry->state != MESH_SLOT_PENDING) continue;
+        if (now_ms < entry->tx_done_timestamp_ms) continue;
+        if (now_ms - entry->tx_done_timestamp_ms < ack_timeout_ms(entry->retry_count)) continue;
+
+        mesh_expire_result_t *result = &out[count++];
+        result->slot = i;
+        result->message_id = entry->message_id;
+        result->local_handle = entry->local_handle;
+        result->payload_length = entry->payload_length;
+        result->retry = entry->retry_count < MESH_MAX_TX_ATTEMPTS;
+        memcpy(result->source, entry->source, sizeof(result->source));
+        memcpy(result->destination, entry->destination, sizeof(result->destination));
+        memcpy(result->payload, entry->payload, sizeof(result->payload));
+
+        if (result->retry) {
+            entry->retry_count++;
+            entry->state = MESH_SLOT_QUEUED;
+            entry->tx_done_timestamp_ms = 0;
+        } else {
+            /* The caller notifies the UI and releases the slot exactly once. */
+            entry->state = MESH_SLOT_FAILED;
+        }
+    }
+    return count;
+}
+
+void mesh_manager_defer(mesh_manager_t *manager, size_t slot, uint64_t now_ms)
+{
+    if (!manager || slot >= (size_t)MESH_PENDING_CAPACITY) return;
+    mesh_pending_entry_t *entry = &manager->pending[slot];
+    if (entry->state != MESH_SLOT_QUEUED) return;
+    /* Re-queueing failed, so wait a further timeout instead of spinning. */
+    entry->state = MESH_SLOT_PENDING;
+    entry->tx_done_timestamp_ms = now_ms;
 }
 
 bool mesh_duplicate_seen(const mesh_duplicate_cache_t *cache, const char *source, uint32_t id)

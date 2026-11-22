@@ -17,7 +17,7 @@ test_dns: test_dns.c ../../src/mesh_dns.c ../../src/mesh_dns.h
 	./$@
 
 test_storage: test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c
-	$(CC) $(CFLAGS) -I../../src test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c -o $@
+	$(CC) $(CFLAGS) -I. -I../../src test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c -o $@
 	./$@
 
 test_sdtest: test_sdtest.c ../../src/mesh_sdtest_core.c
