@@ -183,11 +183,16 @@ Rules (unchanged, and binding):
 
 - [~] Harness exists: `tests/host/Makefile` with 5 targets (protocol,
   manager, dns, storage, sdtest) and 133 asserts total.
-- [~] Missing `esp_err.h` host stub added (`tests/host/esp_err.h`) and `-I.`
-  added to the storage target. Compilation still **unproven**: this machine
-  has no native compiler.
-- [~] CI added (`.github/workflows/ci.yml`: host suite + `pio run`).
-  Unverified until it runs on a push.
+- [~] `esp_err.h` host stub added (`tests/host/esp_err.h`) and `-I.` added to
+  the storage target; `test_storage.c` also needed
+  `#include "mesh_protocol.h"` (fixed 2026-11-22). All five targets compile
+  under `gcc -std=c11 -Wall -Wextra -Werror` (MinGW-W64 16.2.0).
+- [~] `H` Executed here: `test_storage` (20 asserts) and `test_sdtest` (9)
+  pass. `test_protocol`, `test_manager`, `test_dns` are blocked by this
+  machine's Device Guard policy, so their 104 asserts stay unrun.
+- [~] CI added (`.github/workflows/ci.yml`: host suite + `pio run`) and pushed
+  2026-11-22. Its results are not readable from this machine (private repo, no
+  `gh`), so CI has produced no evidence yet.
 
 ### Coding rules
 
@@ -638,14 +643,15 @@ routing, E2E DMs/groups/presence/diagnostics, then V3 optional work.
 
 ## PART 7: TEST STRATEGY (status)
 
-Host tests, none currently runnable (`[ ]` `make`/`cc` absent):
-- [~] Packet encode/decode and validation (26 asserts written).
+Host tests: all five targets compile; only `test_storage` and `test_sdtest`
+execute on this machine (Device Guard blocks the rest):
+- [~] Packet encode/decode and validation (26 asserts written, unrun).
 - [~] Malformed/truncated/oversized/wrong-version.
 - [~] Message IDs, duplicate cache, hop limits (68 asserts in `test_manager.c`).
 - [ ] Encryption, wrong key, tamper.
 - [ ] Replay and nonce safety across reboots.
 - [~] State machines and timeouts with a simulated clock (ACK expiry covered).
-- [~] Storage records and interrupted writes (20 asserts).
+- [~] `H` Storage records (20 asserts pass); interrupted writes not covered.
 - [ ] Queue lifetimes, retries, storage-full.
 - [ ] Signal bars from synthetic RSSI/SNR.
 - [ ] Authentication, sessions, identity.

@@ -73,6 +73,10 @@ make -C tests/host test
 Host tests cover protocol, manager, DNS, storage format and the SD self-test
 helpers. A firmware build is not a test pass.
 
+On Windows use a MinGW toolchain (`make CC=gcc`), and keep the binaries out of
+this folder: the Device Guard policy blocking executables here only allows them
+from `%TEMP%`. CI runs the same suite on Linux.
+
 ## Known gaps
 
 Carried over from the retired plans, mapped to where the master list handles
