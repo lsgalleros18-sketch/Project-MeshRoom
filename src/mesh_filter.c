@@ -1,0 +1,196 @@
+#include "mesh_filter.h"
+
+static bool dedup_expired(uint32_t seen_ms, uint32_t now_ms)
+{
+    return (uint32_t)(now_ms - seen_ms) >= MESH_DEDUP_EXPIRY_MS;
+}
+
+void mesh_dedup_init(mesh_dedup_cache_t *cache, mesh_dedup_entry_t *entries,
+                     size_t capacity)
+{
+    if (cache == NULL)
+    {
+        return;
+    }
+    cache->entries = entries;
+    cache->capacity = (entries == NULL) ? 0 : capacity;
+    cache->next = 0;
+    if (entries == NULL)
+    {
+        return;
+    }
+    for (size_t i = 0; i < capacity; i++)
+    {
+        entries[i].origin_node = 0;
+        entries[i].origin_seq = 0;
+        entries[i].seen_ms = 0;
+    }
+}
+
+bool mesh_dedup_observe(mesh_dedup_cache_t *cache, uint16_t origin_node,
+                        uint64_t origin_seq, uint32_t now_ms)
+{
+    /* An invalid node never reaches here from a parsed frame; do not let it
+     * occupy a slot or a duplicate would be re-accepted without a record. */
+    if (cache == NULL || cache->entries == NULL || cache->capacity == 0
+        || origin_node == 0)
+    {
+        return true;
+    }
+    size_t slot = cache->capacity;
+    for (size_t i = 0; i < cache->capacity; i++)
+    {
+        const mesh_dedup_entry_t *entry = &cache->entries[i];
+        if (entry->origin_node == 0 || dedup_expired(entry->seen_ms, now_ms))
+        {
+            if (slot == cache->capacity)
+            {
+                slot = i;
+            }
+            continue;
+        }
+        if (entry->origin_node == origin_node && entry->origin_seq == origin_seq)
+        {
+            return false;
+        }
+    }
+    if (slot == cache->capacity)
+    {
+        /* Full of live entries: overwrite round robin so the cache stays
+         * bounded instead of dropping the packet unrecorded. */
+        slot = cache->next;
+        cache->next = (cache->next + 1) % cache->capacity;
+    }
+    cache->entries[slot].origin_node = origin_node;
+    cache->entries[slot].origin_seq = origin_seq;
+    cache->entries[slot].seen_ms = now_ms;
+    return true;
+}
+
+size_t mesh_dedup_live(const mesh_dedup_cache_t *cache, uint32_t now_ms)
+{
+    if (cache == NULL || cache->entries == NULL)
+    {
+        return 0;
+    }
+    size_t live = 0;
+    for (size_t i = 0; i < cache->capacity; i++)
+    {
+        const mesh_dedup_entry_t *entry = &cache->entries[i];
+        if (entry->origin_node != 0 && !dedup_expired(entry->seen_ms, now_ms))
+        {
+            live++;
+        }
+    }
+    return live;
+}
+
+static mesh_replay_window_t *replay_window(mesh_replay_table_t *table,
+                                           uint16_t tx_node)
+{
+    for (size_t i = 0; i < MESH_NODE_LIMIT; i++)
+    {
+        if (table->windows[i].tx_node == tx_node)
+        {
+            return &table->windows[i];
+        }
+    }
+    mesh_replay_window_t *window = &table->windows[table->next];
+    table->next = (table->next + 1) % MESH_NODE_LIMIT;
+    window->tx_node = tx_node;
+    window->highest = 0;
+    window->seen = 0;
+    return window;
+}
+
+void mesh_replay_init(mesh_replay_table_t *table)
+{
+    if (table == NULL)
+    {
+        return;
+    }
+    for (size_t i = 0; i < MESH_NODE_LIMIT; i++)
+    {
+        table->windows[i].tx_node = 0;
+        table->windows[i].highest = 0;
+        table->windows[i].seen = 0;
+    }
+    table->next = 0;
+}
+
+mesh_replay_result_t mesh_replay_observe(mesh_replay_table_t *table,
+                                         uint16_t tx_node, uint64_t counter)
+{
+    if (table == NULL || tx_node == 0)
+    {
+        return MESH_REPLAY_STALE;
+    }
+    mesh_replay_window_t *window = replay_window(table, tx_node);
+    if (window->seen == 0)
+    {
+        window->highest = counter;
+        window->seen = 1;
+        return MESH_REPLAY_ACCEPT;
+    }
+    if (counter > window->highest)
+    {
+        uint64_t advance = counter - window->highest;
+        if (advance >= MESH_REPLAY_WINDOW_SIZE)
+        {
+            window->seen = 1;
+        }
+        else
+        {
+            window->seen = (window->seen << advance) | 1;
+        }
+        window->highest = counter;
+        return MESH_REPLAY_ACCEPT;
+    }
+    uint64_t behind = window->highest - counter;
+    if (behind >= MESH_REPLAY_WINDOW_SIZE)
+    {
+        return MESH_REPLAY_STALE;
+    }
+    uint64_t bit = UINT64_C(1) << behind;
+    if ((window->seen & bit) != 0)
+    {
+        return MESH_REPLAY_DUPLICATE;
+    }
+    window->seen |= bit;
+    return MESH_REPLAY_ACCEPT;
+}
+
+void mesh_counter_block_init(mesh_counter_block_t *block, uint64_t persisted_next)
+{
+    if (block == NULL)
+    {
+        return;
+    }
+    block->next = persisted_next;
+    if (persisted_next > UINT64_MAX - MESH_COUNTER_BLOCK_SIZE)
+    {
+        /* Clamp instead of wrapping: UINT64_MAX stays unused as the exhausted
+         * sentinel, so the block can never hand out a value twice. */
+        block->limit = UINT64_MAX;
+    }
+    else
+    {
+        block->limit = persisted_next + MESH_COUNTER_BLOCK_SIZE;
+    }
+}
+
+bool mesh_counter_block_take(mesh_counter_block_t *block, uint64_t *out)
+{
+    if (block == NULL || out == NULL || block->next >= block->limit)
+    {
+        return false;
+    }
+    *out = block->next;
+    block->next++;
+    return true;
+}
+
+uint64_t mesh_counter_block_persist(const mesh_counter_block_t *block)
+{
+    return (block == NULL) ? 0 : block->limit;
+}

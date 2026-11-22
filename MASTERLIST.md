@@ -166,7 +166,7 @@ Rules (unchanged, and binding):
 | Stage | Contents | Status |
 |---|---|---|
 | 0 | Audit and specification freeze | `[~]` audit table done; specs not frozen |
-| 1 | Foundations and mock transport | `[~]` v3 frame codec written and host-tested; no transport interface or mock |
+| 1 | Foundations and mock transport | `[~]` v3 frame codec and packet-acceptance modules written and host-tested; no transport interface or mock |
 | 2 | V1 broadcast on the mock | `[ ]` |
 | 3 | V1 security, storage, UI | `[~]` UI and SD storage exist; security missing |
 | 4–11 | V2, V3 | `[ ]` blocked by the V1 gate |
@@ -181,16 +181,16 @@ Rules (unchanged, and binding):
 
 ### Host tests
 
-- [x] Harness exists: `tests/host/Makefile` with 5 targets (protocol,
-  manager, dns, storage, sdtest) and 183 `assert()` statements total
-  (80 / 67 / 9 / 19 / 8).
+- [x] Harness exists: `tests/host/Makefile` with 6 targets (protocol,
+  manager, dns, storage, sdtest, filter) and 247 `assert()` statements total
+  (80 / 67 / 9 / 19 / 8 / 64).
 - [x] `H` `esp_err.h` host stub added (`tests/host/esp_err.h`) and `-I.` added
   to the storage target; `test_storage.c` also needed
   `#include "mesh_protocol.h"` (fixed 2026-11-22). All five targets compile
   under `gcc -std=c11 -Wall -Wextra -Werror` (MinGW-W64 16.2.0).
-- [x] `H` Executed here 2026-11-22: all five suites pass, including the 103
-  asserts in those three suites (103 of them were blocked before the script
-  existed). This machine's
+- [x] `H` Executed here 2026-11-22: all six suites pass, including the 167
+  asserts outside `test_protocol` (103 of them were blocked before the script
+  existed; the filter suite adds 64). This machine's
   Application Control policy (CodeIntegrity event 3077, policy
   `{0283ac0f-…}`) refuses some freshly built PE files, per file and regardless
   of folder, so `tests/host/run_suites.sh` rebuilds identical sources with
@@ -286,7 +286,8 @@ Rules frozen with it:
 
 - [ ] AES-256-GCM, full 16-byte tag, 12-byte nonce (4-byte prefix + 64-bit counter).
 - [ ] Unique per-node prefix, checked at provisioning.
-- [ ] 256-value reservation blocks for both counters; skip on reboot.
+- [~] 256-value reservation blocks for both counters; skip on reboot (arithmetic
+  in `mesh_filter.c`, host-tested; not persisted).
 - [ ] 64-packet persisted replay window per transmitter.
 - [ ] Relay decrypts and re-encrypts; immutable origin fields preserved (rule only frozen in C.1; no relay code exists).
 - [ ] Key provisioning and rotation procedure documented.
@@ -312,9 +313,9 @@ Starting values are unchanged. The right-hand column is the enforcement status.
 | Known nodes | 32 | `[ ]` no table |
 | Simulation size | 3–20 | `[ ]` no simulator |
 | HELLO interval / down | 5 min ±10 % / 3 misses | `[ ]` |
-| Duplicate cache | 8192 / 10 min | `[ ]` 16 entries, no expiry |
-| Replay window | 64 per transmitter | `[ ]` |
-| Nonce and sequence blocks | 256 values each | `[ ]` |
+| Duplicate cache | 8192 / 10 min | `[~]` `mesh_dedup_*` matches the limit and expiry; firmware still uses 16 entries |
+| Replay window | 64 per transmitter | `[~]` `mesh_replay_*` host-tested; not wired or persisted |
+| Nonce and sequence blocks | 256 values each | `[~]` `mesh_counter_block_*` host-tested; not persisted or wired |
 | Per-client post rate | 1 per 5 s, burst 2, by MAC | `[ ]` |
 | Node-wide post rate | 12 per minute, burst 3 | `[ ]` |
 | Connected clients | 8 | `[~]` `ap.max_connection` set; untested |
@@ -387,15 +388,20 @@ Tag format `[release | phase]`.
   (v3 serialises every field from `mesh_v3_frame_t`).
 
 ### 3. Message ID, duplicate control, flooding
-- [~] [V1|P1] Unique 64-bit persistent origin sequence (32-bit random `msg_id` today).
-- [ ] [V1|P1] Separate 64-bit nonce counter per transmission.
-- [ ] [V1|P1] 8192-entry duplicate cache with 10-minute expiry (16 entries today).
+- [~] [V1|P1] Unique 64-bit persistent origin sequence (32-bit random `msg_id` today;
+  the reserved-block arithmetic exists in `mesh_counter_block_*`).
+- [~] [V1|P1] Separate 64-bit nonce counter per transmission (block arithmetic only;
+  the transmit path still has no nonce).
+- [~] [V1|P1] 8192-entry duplicate cache with 10-minute expiry (`mesh_dedup_*` is
+  written and host-tested; the firmware still uses its 16-entry table).
 - [x] [V1|P1] Duplicate identity is origin node + message ID.
 - [x] [V1|P1] Duplicates are not displayed or re-forwarded (single hop).
-- [ ] [V1|P1] Persisted 64-packet replay window.
+- [~] [V1|P1] Persisted 64-packet replay window (`mesh_replay_*` window logic is
+  written and host-tested; nothing persists it yet).
 - [ ] [V1|P1] Hop limit.
 - [ ] [V1|P1] Relay never resets or raises the hop allowance.
-- [ ] [V1|P1] Duplicate-cache expiry defined and tested.
+- [x] [V1|P1] `H` Duplicate-cache expiry defined (C.1, 10 min) and tested,
+  including millisecond-clock wrap.
 - [~] [V1|P1] Flooding cannot loop (nothing forwards, so nothing loops yet).
 - [ ] [V1|P2] Relay across line, ring, star, mesh.
 - [ ] [V1|P2] Exact hop-limit receiver set tested.
@@ -445,7 +451,8 @@ Tag format `[release | phase]`.
 - [ ] [V1|P3] AES-256-GCM, full 16-byte tag.
 - [ ] [V1|P3] 12-byte nonce (prefix + 64-bit counter).
 - [ ] [V1|P3] Prefix uniqueness checked at provisioning.
-- [ ] [V1|P3] Persistent counters with 256-value reservation.
+- [~] [V1|P3] Persistent counters with 256-value reservation (block arithmetic
+  host-tested; no storage and no wiring).
 - [ ] [V1|P3] Persisted 64-packet replay window.
 - [ ] [V1|P3] Key provisioning instructions.
 - [ ] [V1|P3] Key rotation procedure.
@@ -696,7 +703,8 @@ The optional H0 bench check may run once the transport interface exists
    `tests/host/run_suites.sh` for the Application Control policy).
 6. `[x]` Finish the packet field table and calculate true payload after crypto overhead (C.1: 209 payload, 142 message).
 7. `[ ]` Document key and nonce-prefix provisioning.
-8. `[ ]` Verify counter and replay implementation against the nonce rules (neither exists).
+8. `[~]` Verify counter and replay implementation against the nonce rules (block
+   and window arithmetic host-tested; neither is persisted or wired).
 9. `[~]` Confirm storage behaviour against the real partition layout (partition CSV verified; LittleFS absent).
 10. `[x]` Resolve conflicts between this list and the other documents.
 11. `[ ]` Measure the memory baseline and confirm the Part 4 reserves.
@@ -717,6 +725,7 @@ grep -c '^- \[ \]' MASTERLIST.md          # open
 
 | Date | Done | Partial | Open | Note |
 |---|---:|---:|---:|---|
+| 2026-11-22 | 61 | 55 | 161 | Packet-acceptance layer added (`mesh_filter.h/.c`) and covered by 64 new host asserts: 8192-entry duplicate cache with 10-minute expiry (millisecond-clock wrap included), 64-packet replay window per transmitter (63-behind accept, 64-behind stale, per-node isolation, bounded table), and 256-value counter blocks that never wrap at the top of the range. All six suites pass here and `pio run` succeeds. Nothing is persisted or wired into the firmware yet, so no security box is closed. |
 | 2026-11-22 | 60 | 50 | 167 | v3 frame codec implemented against C.1 (`mesh_protocol.h/.c`) and covered by 53 new host asserts: 30-byte header offsets, little-endian fields, tag slot, 20/120 payload limits, 10-byte ACK payload, 255-byte frame maximum, and rejection of bad version, type, flags, node IDs, hop values and payloads. The AEAD, nonce persistence and firmware migration are still open, so no crypto or airtime box moved. |
 | 2026-11-22 | 59 | 50 | 168 | Baseline: audit table, platform pinned, v3 wire format frozen, CI added, bounded RX logging, non-fatal SPI errors. Recount after separating frozen-only items from implemented ones (relay box reopened, three Phase 0 freeze boxes ticked, previous-hop definition marked partial) and after all five host suites ran here (103 previously blocked asserts now pass; harness-only boxes ticked). Two items are `[-]`; Part 9's numbered items (`1. [~]`) are outside the four greps and not in these counts. |
 

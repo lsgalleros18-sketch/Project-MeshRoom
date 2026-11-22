@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror
 
 .PHONY: test clean
-test: test_protocol test_manager test_dns test_storage test_sdtest
+test: test_protocol test_manager test_dns test_storage test_sdtest test_filter
 
 test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h
 	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c -o $@
@@ -24,5 +24,9 @@ test_sdtest: test_sdtest.c ../../src/mesh_sdtest_core.c
 	$(CC) $(CFLAGS) -I../../src test_sdtest.c ../../src/mesh_sdtest_core.c -o $@
 	./$@
 
+test_filter: test_filter.c ../../src/mesh_filter.c ../../src/mesh_filter.h
+	$(CC) $(CFLAGS) -I../../src test_filter.c ../../src/mesh_filter.c -o $@
+	./$@
+
 clean:
-	rm -f test_protocol test_manager test_dns test_storage test_sdtest
+	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter
