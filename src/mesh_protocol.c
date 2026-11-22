@@ -153,3 +153,165 @@ mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t n, mesh_packet_
     out->message_id = id; out->payload_length = plen; memcpy(out->payload, &buf[MESH_OFFSET_PAYLOAD], plen);
     return MESH_PARSE_OK;
 }
+
+static void v3_put16(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+}
+
+static void v3_put32(uint8_t *out, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; ++i) out[i] = (uint8_t)(value >> (8 * i));
+}
+
+static void v3_put64(uint8_t *out, uint64_t value)
+{
+    for (unsigned i = 0; i < 8; ++i) out[i] = (uint8_t)(value >> (8 * i));
+}
+
+static uint16_t v3_get16(const uint8_t *in)
+{
+    return (uint16_t)(in[0] | ((uint16_t)in[1] << 8));
+}
+
+static uint32_t v3_get32(const uint8_t *in)
+{
+    uint32_t value = 0;
+    for (unsigned i = 0; i < 4; ++i) value |= (uint32_t)in[i] << (8 * i);
+    return value;
+}
+
+static uint64_t v3_get64(const uint8_t *in)
+{
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i) value |= (uint64_t)in[i] << (8 * i);
+    return value;
+}
+
+static bool v3_node_valid(uint16_t node) { return node >= 1 && node <= 9999; }
+
+static bool v3_type_valid(uint8_t type)
+{
+    return type == MESH_TYPE_DATA || type == MESH_TYPE_ACK || type == MESH_TYPE_HELLO;
+}
+
+/* C.1 freezes DATA and ACK payloads; HELLO payload is not defined yet. */
+static bool v3_payload_valid(uint8_t type, const uint8_t *payload, uint8_t length)
+{
+    if (type == MESH_TYPE_DATA) return mesh_v3_payload_decode(payload, length, &(mesh_data_view_t){0});
+    if (type == MESH_TYPE_ACK) return length == MESH_V3_ACK_PAYLOAD_SIZE;
+    return true;
+}
+
+bool mesh_v3_payload_encode(const char *name, const char *text, uint8_t *out,
+                            size_t cap, size_t *out_len)
+{
+    if (!name || !text || !out || !out_len) return false;
+    size_t nn = strlen(name), tn = strlen(text), need = 2 + nn + tn;
+    if (!nn || nn > MESH_V3_MAX_NAME_BYTES || !tn || tn > MESH_V3_MAX_TEXT_BYTES ||
+        need > MESH_V3_MAX_PAYLOAD || need > cap ||
+        !mesh_utf8_valid((const uint8_t *)name, nn, false) ||
+        !mesh_utf8_valid((const uint8_t *)text, tn, true)) return false;
+    out[0] = (uint8_t)nn;
+    memcpy(out + 1, name, nn);
+    out[nn + 1] = (uint8_t)tn;
+    memcpy(out + nn + 2, text, tn);
+    *out_len = need;
+    return true;
+}
+
+bool mesh_v3_payload_decode(const uint8_t *p, size_t n, mesh_data_view_t *out)
+{
+    if (!p || !out || n < 4) return false;
+    size_t nn = p[0];
+    if (!nn || nn > MESH_V3_MAX_NAME_BYTES || n < nn + 3) return false;
+    size_t tn = p[nn + 1];
+    if (!tn || tn > MESH_V3_MAX_TEXT_BYTES || n != nn + tn + 2) return false;
+    if (!mesh_utf8_valid(p + 1, nn, false) || !mesh_utf8_valid(p + nn + 2, tn, true)) return false;
+    *out = (mesh_data_view_t){(const char *)(p + 1), nn, (const char *)(p + nn + 2), tn};
+    return true;
+}
+
+bool mesh_v3_ack_encode(uint16_t origin_node, uint64_t origin_seq,
+                        uint8_t out[MESH_V3_ACK_PAYLOAD_SIZE])
+{
+    if (!out || !v3_node_valid(origin_node)) return false;
+    v3_put16(out, origin_node);
+    v3_put64(out + 2, origin_seq);
+    return true;
+}
+
+bool mesh_v3_ack_decode(const uint8_t *payload, size_t length,
+                        uint16_t *origin_node, uint64_t *origin_seq)
+{
+    if (!payload || !origin_node || !origin_seq || length != MESH_V3_ACK_PAYLOAD_SIZE) return false;
+    uint16_t node = v3_get16(payload);
+    if (!v3_node_valid(node)) return false;
+    *origin_node = node;
+    *origin_seq = v3_get64(payload + 2);
+    return true;
+}
+
+bool mesh_v3_frame_serialize(const mesh_v3_frame_t *f, uint8_t *out, size_t cap, size_t *out_len)
+{
+    if (!f || !out || !out_len) return false;
+    if (!v3_type_valid(f->type) || (f->flags & (uint8_t)~MESH_V3_FLAG_BROADCAST)) return false;
+    if (!v3_node_valid(f->origin_node) || !v3_node_valid(f->tx_node)) return false;
+    if (!f->origin_hop_limit || f->origin_hop_limit > MESH_V3_MAX_HOP_LIMIT) return false;
+    if (!f->remaining_hops || f->remaining_hops > f->origin_hop_limit) return false;
+    if (f->payload_length > MESH_V3_MAX_PAYLOAD ||
+        !v3_payload_valid(f->type, f->payload, f->payload_length)) return false;
+    size_t n = (size_t)MESH_V3_FRAME_SIZE(f->payload_length);
+    if (cap < n) return false;
+    out[MESH_V3_OFF_VERSION] = MESH_V3_VERSION;
+    out[MESH_V3_OFF_TYPE] = f->type;
+    out[MESH_V3_OFF_FLAGS] = f->flags;
+    v3_put16(&out[MESH_V3_OFF_ORIGIN_NODE], f->origin_node);
+    v3_put64(&out[MESH_V3_OFF_ORIGIN_SEQ], f->origin_seq);
+    out[MESH_V3_OFF_ORIGIN_HOP_LIMIT] = f->origin_hop_limit;
+    out[MESH_V3_OFF_REMAINING_HOPS] = f->remaining_hops;
+    v3_put16(&out[MESH_V3_OFF_TX_NODE], f->tx_node);
+    v3_put32(&out[MESH_V3_OFF_NONCE_PREFIX], f->nonce_prefix);
+    v3_put64(&out[MESH_V3_OFF_NONCE_COUNTER], f->nonce_counter);
+    out[MESH_V3_OFF_PAYLOAD_LENGTH] = f->payload_length;
+    memcpy(&out[MESH_V3_OFF_PAYLOAD], f->payload, f->payload_length);
+    memcpy(&out[MESH_V3_OFF_TAG(f->payload_length)], f->tag, MESH_V3_TAG_SIZE);
+    *out_len = n;
+    return true;
+}
+
+mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t n, mesh_v3_frame_t *out)
+{
+    if (!buf || !out || n < (size_t)MESH_V3_FRAME_SIZE(0) || n > (size_t)MESH_V3_MAX_FRAME)
+        return MESH_V3_ERR_LENGTH;
+    if (buf[MESH_V3_OFF_VERSION] != MESH_V3_VERSION) return MESH_V3_ERR_VERSION;
+    uint8_t type = buf[MESH_V3_OFF_TYPE];
+    if (!v3_type_valid(type)) return MESH_V3_ERR_TYPE;
+    if (buf[MESH_V3_OFF_FLAGS] & (uint8_t)~MESH_V3_FLAG_BROADCAST) return MESH_V3_ERR_FLAGS;
+    uint16_t origin_node = v3_get16(&buf[MESH_V3_OFF_ORIGIN_NODE]);
+    uint16_t tx_node = v3_get16(&buf[MESH_V3_OFF_TX_NODE]);
+    if (!v3_node_valid(origin_node) || !v3_node_valid(tx_node)) return MESH_V3_ERR_NODE;
+    uint8_t hop_limit = buf[MESH_V3_OFF_ORIGIN_HOP_LIMIT];
+    uint8_t hops = buf[MESH_V3_OFF_REMAINING_HOPS];
+    if (!hop_limit || hop_limit > MESH_V3_MAX_HOP_LIMIT || !hops || hops > hop_limit)
+        return MESH_V3_ERR_HOPS;
+    uint8_t plen = buf[MESH_V3_OFF_PAYLOAD_LENGTH];
+    if (plen > MESH_V3_MAX_PAYLOAD) return MESH_V3_ERR_PAYLOAD;
+    if (n != (size_t)MESH_V3_FRAME_SIZE(plen)) return MESH_V3_ERR_LENGTH;
+    if (!v3_payload_valid(type, &buf[MESH_V3_OFF_PAYLOAD], plen)) return MESH_V3_ERR_PAYLOAD;
+    memset(out, 0, sizeof(*out));
+    out->type = type;
+    out->flags = buf[MESH_V3_OFF_FLAGS];
+    out->origin_node = origin_node;
+    out->origin_seq = v3_get64(&buf[MESH_V3_OFF_ORIGIN_SEQ]);
+    out->origin_hop_limit = hop_limit;
+    out->remaining_hops = hops;
+    out->tx_node = tx_node;
+    out->nonce_prefix = v3_get32(&buf[MESH_V3_OFF_NONCE_PREFIX]);
+    out->nonce_counter = v3_get64(&buf[MESH_V3_OFF_NONCE_COUNTER]);
+    out->payload_length = plen;
+    memcpy(out->payload, &buf[MESH_V3_OFF_PAYLOAD], plen);
+    memcpy(out->tag, &buf[MESH_V3_OFF_TAG(plen)], MESH_V3_TAG_SIZE);
+    return MESH_V3_OK;
+}

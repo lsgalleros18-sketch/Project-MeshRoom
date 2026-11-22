@@ -166,7 +166,7 @@ Rules (unchanged, and binding):
 | Stage | Contents | Status |
 |---|---|---|
 | 0 | Audit and specification freeze | `[~]` audit table done; specs not frozen |
-| 1 | Foundations and mock transport | `[ ]` no transport interface or mock |
+| 1 | Foundations and mock transport | `[~]` v3 frame codec written and host-tested; no transport interface or mock |
 | 2 | V1 broadcast on the mock | `[ ]` |
 | 3 | V1 security, storage, UI | `[~]` UI and SD storage exist; security missing |
 | 4–11 | V2, V3 | `[ ]` blocked by the V1 gate |
@@ -182,14 +182,15 @@ Rules (unchanged, and binding):
 ### Host tests
 
 - [x] Harness exists: `tests/host/Makefile` with 5 targets (protocol,
-  manager, dns, storage, sdtest) and 130 `assert()` statements total
-  (27 / 67 / 9 / 19 / 8).
+  manager, dns, storage, sdtest) and 183 `assert()` statements total
+  (80 / 67 / 9 / 19 / 8).
 - [x] `H` `esp_err.h` host stub added (`tests/host/esp_err.h`) and `-I.` added
   to the storage target; `test_storage.c` also needed
   `#include "mesh_protocol.h"` (fixed 2026-11-22). All five targets compile
   under `gcc -std=c11 -Wall -Wextra -Werror` (MinGW-W64 16.2.0).
 - [x] `H` Executed here 2026-11-22: all five suites pass, including the 103
-  asserts in `test_protocol`, `test_manager` and `test_dns`. This machine's
+  asserts in those three suites (103 of them were blocked before the script
+  existed). This machine's
   Application Control policy (CodeIntegrity event 3077, policy
   `{0283ac0f-…}`) refuses some freshly built PE files, per file and regardless
   of folder, so `tests/host/run_suites.sh` rebuilds identical sources with
@@ -304,7 +305,7 @@ Starting values are unchanged. The right-hand column is the enforcement status.
 
 | Limit | Value | Enforced |
 |---|---|---|
-| Encoded frame | 255 B total | `[~]` `LORA_MAX_PAYLOAD` used; no crypto overhead budget yet |
+| Encoded frame | 255 B total | `[~]` v3 constants are exactly 30 + 209 + 16 = 255 and host-tested; the firmware still transmits v2 |
 | V1 message body | 120 UTF-8 B | `[~]` derived from payload (≈197 B), not 120 |
 | Nickname | 20 UTF-8 B | `[ ]` 24 B display name, no nickname concept |
 | Hop limit | 4 | `[ ]` |
@@ -361,7 +362,9 @@ Tag format `[release | phase]`.
 - [~] [V1|P1] Consistent error reporting and recovery.
 
 ### 2. Packet protocol and mock radio
-- [x] [V1|P1] One documented binary packet format (v2, 37-byte header + CRC-16).
+- [x] [V1|P1] One documented binary packet format: v2 (37-byte header + CRC-16)
+  is what the firmware sends; the frozen v3 frame is implemented in
+  `mesh_v3_frame_serialize` / `mesh_v3_frame_parse`.
 - [x] [V1|P1] Field sizes, order, meaning, byte order documented in `mesh_protocol.h`.
 - [x] [V1|P0] Freeze relay decrypt/re-encrypt rule (C.1).
 - [x] [V1|P0] Freeze immutable/mutable header fields with an AES-GCM tag (C.1).
@@ -369,7 +372,8 @@ Tag format `[release | phase]`.
 - [x] [V1|P1] Node IDs and message IDs defined; per-hop nonce frozen in C.1.
 - [x] [V1|P1] Maximum packet and payload size defined (255 / 209 in C.1).
 - [x] [V1|P1] Define immutable origin fields vs relay-updated fields (C.1).
-- [x] [V1|P1] Malformed, truncated, oversized, wrong-version rejected (`I,B`).
+- [x] [V1|P1] Malformed, truncated, oversized, wrong-version rejected
+  (`I,B` for v2; `H` for v3).
 - [x] [V1|P1] Version handling with clear incompatibility.
 - [ ] [V1|P1] Radio transport interface.
 - [ ] [V1|P1] Mock transport: loss, delay, duplication, reorder, collision, restart.
@@ -379,7 +383,8 @@ Tag format `[release | phase]`.
 - [ ] [V1|P1] Asymmetric links.
 - [ ] [V1|P1] Hidden terminals.
 - [x] [V1|P1] Mock kept separate from the SX1278 driver (by omission: no mock yet).
-- [ ] [V1|P1] Recompute the header from fields, not the inherited 37 bytes.
+- [x] [V1|P1] `H` Recompute the header from fields, not the inherited 37 bytes
+  (v3 serialises every field from `mesh_v3_frame_t`).
 
 ### 3. Message ID, duplicate control, flooding
 - [~] [V1|P1] Unique 64-bit persistent origin sequence (32-bit random `msg_id` today).
@@ -712,6 +717,7 @@ grep -c '^- \[ \]' MASTERLIST.md          # open
 
 | Date | Done | Partial | Open | Note |
 |---|---:|---:|---:|---|
+| 2026-11-22 | 60 | 50 | 167 | v3 frame codec implemented against C.1 (`mesh_protocol.h/.c`) and covered by 53 new host asserts: 30-byte header offsets, little-endian fields, tag slot, 20/120 payload limits, 10-byte ACK payload, 255-byte frame maximum, and rejection of bad version, type, flags, node IDs, hop values and payloads. The AEAD, nonce persistence and firmware migration are still open, so no crypto or airtime box moved. |
 | 2026-11-22 | 59 | 50 | 168 | Baseline: audit table, platform pinned, v3 wire format frozen, CI added, bounded RX logging, non-fatal SPI errors. Recount after separating frozen-only items from implemented ones (relay box reopened, three Phase 0 freeze boxes ticked, previous-hop definition marked partial) and after all five host suites ran here (103 previously blocked asserts now pass; harness-only boxes ticked). Two items are `[-]`; Part 9's numbered items (`1. [~]`) are outside the four greps and not in these counts. |
 
 ## FINAL DEVELOPMENT RULE

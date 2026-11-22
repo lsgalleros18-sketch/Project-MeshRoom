@@ -66,4 +66,71 @@ bool mesh_packet_serialize(const mesh_packet_t *packet, uint8_t *out,
 mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t length,
                                       mesh_packet_t *out);
 
+/* Protocol v3 frame, frozen in MASTERLIST.md C.1. The 16-byte tag is opaque to
+ * this layer: the AEAD layer seals and verifies it. Until the firmware path
+ * migrates, v2 above is still what main.c transmits. */
+#define MESH_V3_VERSION 3
+#define MESH_TYPE_HELLO 0x03
+#define MESH_V3_HEADER_SIZE 30
+#define MESH_V3_TAG_SIZE 16
+#define MESH_V3_MAX_PAYLOAD 209
+#define MESH_V3_MAX_FRAME (MESH_V3_HEADER_SIZE + MESH_V3_MAX_PAYLOAD + MESH_V3_TAG_SIZE)
+#define MESH_V3_MAX_NAME_BYTES 20
+#define MESH_V3_MAX_TEXT_BYTES 120
+#define MESH_V3_MAX_HOP_LIMIT 4
+#define MESH_V3_ACK_PAYLOAD_SIZE 10
+#define MESH_V3_FLAG_BROADCAST 0x01
+#define MESH_V3_OFF_VERSION 0
+#define MESH_V3_OFF_TYPE 1
+#define MESH_V3_OFF_FLAGS 2
+#define MESH_V3_OFF_ORIGIN_NODE 3
+#define MESH_V3_OFF_ORIGIN_SEQ 5
+#define MESH_V3_OFF_ORIGIN_HOP_LIMIT 13
+#define MESH_V3_OFF_REMAINING_HOPS 14
+#define MESH_V3_OFF_TX_NODE 15
+#define MESH_V3_OFF_NONCE_PREFIX 17
+#define MESH_V3_OFF_NONCE_COUNTER 21
+#define MESH_V3_OFF_PAYLOAD_LENGTH 29
+#define MESH_V3_OFF_PAYLOAD MESH_V3_HEADER_SIZE
+#define MESH_V3_OFF_TAG(payload_length) (MESH_V3_OFF_PAYLOAD + (payload_length))
+#define MESH_V3_FRAME_SIZE(payload_length) (MESH_V3_OFF_TAG(payload_length) + MESH_V3_TAG_SIZE)
+
+_Static_assert(MESH_V3_OFF_PAYLOAD_LENGTH + 1 == MESH_V3_HEADER_SIZE,
+               "C.1 header is 30 bytes");
+_Static_assert(MESH_V3_MAX_FRAME == MESH_RADIO_PACKET_LIMIT,
+               "C.1 frame is at most 255 bytes");
+
+typedef struct {
+    uint8_t type;
+    uint8_t flags;
+    uint16_t origin_node;
+    uint64_t origin_seq;
+    uint8_t origin_hop_limit;
+    uint8_t remaining_hops;
+    uint16_t tx_node;
+    uint32_t nonce_prefix;
+    uint64_t nonce_counter;
+    uint8_t payload_length;
+    uint8_t payload[MESH_V3_MAX_PAYLOAD];
+    uint8_t tag[MESH_V3_TAG_SIZE];
+} mesh_v3_frame_t;
+
+typedef enum {
+    MESH_V3_OK, MESH_V3_ERR_LENGTH, MESH_V3_ERR_VERSION, MESH_V3_ERR_TYPE, MESH_V3_ERR_FLAGS,
+    MESH_V3_ERR_NODE, MESH_V3_ERR_HOPS, MESH_V3_ERR_PAYLOAD
+} mesh_v3_result_t;
+
+bool mesh_v3_payload_encode(const char *name, const char *text, uint8_t *out,
+                            size_t capacity, size_t *out_length);
+bool mesh_v3_payload_decode(const uint8_t *payload, size_t length,
+                            mesh_data_view_t *out);
+bool mesh_v3_ack_encode(uint16_t origin_node, uint64_t origin_seq,
+                        uint8_t out[MESH_V3_ACK_PAYLOAD_SIZE]);
+bool mesh_v3_ack_decode(const uint8_t *payload, size_t length,
+                        uint16_t *origin_node, uint64_t *origin_seq);
+bool mesh_v3_frame_serialize(const mesh_v3_frame_t *frame, uint8_t *out,
+                             size_t capacity, size_t *out_length);
+mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t length,
+                                     mesh_v3_frame_t *out);
+
 #endif
