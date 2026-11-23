@@ -12,6 +12,7 @@ uint32_t mesh_web_boot_id(void);
 size_t mesh_web_max_message_bytes(void);
 void mesh_web_copy_name(char name[MESH_MAX_NAME_BYTES + 1]);
 void mesh_web_radio_state(const char *state, uint8_t version);
+void mesh_web_set_key_fingerprint(const char *fingerprint);
 esp_err_t mesh_web_factory_reset_physical(void);
 typedef enum {MESH_WEB_SEND_NONE,MESH_WEB_SEND_PENDING_FULL,MESH_WEB_SEND_QUEUE_FULL,MESH_WEB_SEND_INTERNAL} mesh_web_send_error_t;
 typedef bool (*mesh_web_sender_t)(const char *destination, const uint8_t *text, size_t length, uint32_t handle, uint32_t *message_id, mesh_web_send_error_t *error);

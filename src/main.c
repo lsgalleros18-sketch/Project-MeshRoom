@@ -211,6 +211,12 @@ static void keys_load(void)
         printf("[CRYPTO] No stored key; using the build-time development key.\n");
     }
     printf("[CRYPTO] Nonce prefix %08x\n", (unsigned)s_nonce_prefix);
+    char fingerprint[9];
+    if (mesh_crypto_key_fingerprint(&s_key, fingerprint)) {
+        printf("[CRYPTO] Key fingerprint %s%s\n", fingerprint,
+               stored ? "" : " (development key)");
+        mesh_web_set_key_fingerprint(fingerprint);
+    }
 }
 
 static bool mesh_send(const char *destination, const uint8_t *payload, size_t length, uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error)

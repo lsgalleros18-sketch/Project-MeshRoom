@@ -1,6 +1,7 @@
 #include "mesh_web.h"
 #include "mesh_protocol.h"
 #include "mesh_manager.h"
+#include "mesh_ratelimit.h"
 #include "mesh_dns.h"
 #include "mesh_storage.h"
 #include "mesh_memory.h"
@@ -58,6 +59,8 @@ static volatile uint32_t s_dropped_incoming,s_dropped_status,s_history_drops;
 static volatile uint32_t s_last_poll_s;
 static outbound_status_t s_outbound[STATUS_CAPACITY];
 static uint32_t s_next_handle;
+static char s_key_fingerprint[9];
+static mesh_rl_t s_ratelimit;
 static portMUX_TYPE s_status_mux=portMUX_INITIALIZER_UNLOCKED;
 
 static bool submit_history_record(const history_record_t *m)
@@ -229,11 +232,13 @@ static esp_err_t state_handler(httpd_req_t *r)
     char json[2560];int n;
     mesh_storage_status_t storage;mesh_storage_status(&storage);
     if(boot_state==MESH_BOOT_CONFIGURED){
-        char id[5],name[MESH_MAX_NAME_BYTES+1],radio[40];uint8_t radio_version;xSemaphoreTake(s_storage_lock,portMAX_DELAY);strcpy(id,s_node_id);strcpy(name,s_name);strcpy(radio,s_radio);radio_version=s_radio_version;xSemaphoreGive(s_storage_lock);
+        char id[5],name[MESH_MAX_NAME_BYTES+1],radio[40],fingerprint[sizeof(s_key_fingerprint)];uint8_t radio_version;xSemaphoreTake(s_storage_lock,portMAX_DELAY);strcpy(id,s_node_id);strcpy(name,s_name);strcpy(radio,s_radio);strcpy(fingerprint,s_key_fingerprint);radio_version=s_radio_version;xSemaphoreGive(s_storage_lock);
         size_t u=0;strcpy(json,"{\"setup_state\":\"configured\",\"project_name\":\"Project Meshroom\",\"node_id\":");u=strlen(json);
         if(!json_append_string(json,sizeof(json),&u,id))return ESP_ERR_NO_MEM;
         strcat(json+u,",\"display_name\":");u+=strlen(",\"display_name\":");
         if(!json_append_string(json,sizeof(json),&u,name))return ESP_ERR_NO_MEM;
+        strcat(json+u,",\"key_fingerprint\":");u+=strlen(",\"key_fingerprint\":");
+        if(!json_append_string(json,sizeof(json),&u,fingerprint))return ESP_ERR_NO_MEM;
         strcat(json+u,",\"ssid\":");u+=strlen(",\"ssid\":");
         if(!json_append_string(json,sizeof(json),&u,s_ssid))return ESP_ERR_NO_MEM;
         strcat(json+u,",\"ap\":\"Running\",\"stations\":");u+=strlen(",\"ap\":\"Running\",\"stations\":");
@@ -398,6 +403,12 @@ static esp_err_t messages_handler(httpd_req_t *r)
     if(used+3>=sizeof(json))return ESP_ERR_NO_MEM;
     strcat(json+used,"]}");return send_json(r,200,json);
 }
+static uint32_t peer_station(httpd_req_t *r)
+{
+    struct sockaddr_in sa; socklen_t n=sizeof sa; int fd=httpd_req_to_sockfd(r);
+    if(fd<0||getpeername(fd,(struct sockaddr *)&sa,&n)!=0)return 0;
+    return (uint32_t)sa.sin_addr.s_addr;
+}
 static esp_err_t send_handler(httpd_req_t *r)
 {
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool resetting=s_factory_reset_pending;xSemaphoreGive(s_storage_lock);
@@ -409,6 +420,13 @@ static esp_err_t send_handler(httpd_req_t *r)
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool radio_ready=strcmp(s_radio,"Ready")==0,reset_again=s_factory_reset_pending;xSemaphoreGive(s_storage_lock);
     if(reset_again)return send_json(r,409,"{\"error\":\"factory_reset_running\"}");
     if(!radio_ready||!s_sender)return send_json(r,409,"{\"error\":\"radio_not_ready\"}");
+    uint32_t retry_ms=0;
+    if(!mesh_rl_allow(&s_ratelimit,peer_station(r),(uint32_t)(esp_timer_get_time()/1000),&retry_ms)){
+        unsigned wait=(retry_ms+999u)/1000u;if(!wait)wait=1;
+        char value[16],json[96];snprintf(value,sizeof(value),"%u",wait);
+        snprintf(json,sizeof(json),"{\"error\":\"rate_limited\",\"retry_after_s\":%u}",wait);
+        httpd_resp_set_hdr(r,"Retry-After",value);return send_status_json(r,429,"Too Many Requests",json);
+    }
     char local_name[MESH_MAX_NAME_BYTES+1];mesh_web_copy_name(local_name);uint32_t handle=mesh_web_reserve_outbound(destination,text,local_name);
     if(handle==UINT32_MAX)return send_json(r,409,"{\"error\":\"history_capacity_full\"}");
     if(handle==UINT32_MAX-1)return send_json(r,409,"{\"error\":\"status_capacity_full\"}");
@@ -481,6 +499,13 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
 size_t mesh_web_max_message_bytes(void){xSemaphoreTake(s_storage_lock,portMAX_DELAY);size_t n=mesh_v3_max_message_bytes(strlen(s_name));xSemaphoreGive(s_storage_lock);return n;}
 uint32_t mesh_web_boot_id(void){return s_boot_id;}
 void mesh_web_copy_name(char name[MESH_MAX_NAME_BYTES+1]){if(!name)return;xSemaphoreTake(s_storage_lock,portMAX_DELAY);memcpy(name,s_name,sizeof(s_name));xSemaphoreGive(s_storage_lock);}
+void mesh_web_set_key_fingerprint(const char *fingerprint)
+{
+    if(!s_storage_lock)return;
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    snprintf(s_key_fingerprint,sizeof(s_key_fingerprint),"%s",fingerprint?fingerprint:"");
+    xSemaphoreGive(s_storage_lock);
+}
 void mesh_web_radio_state(const char *state,uint8_t version){if(state){xSemaphoreTake(s_storage_lock,portMAX_DELAY);snprintf(s_radio,sizeof(s_radio),"%s",state);s_radio_version=version;xSemaphoreGive(s_storage_lock);}}
 void mesh_web_set_sender(mesh_web_sender_t sender){s_sender=sender;}
 void mesh_web_incoming(const char *source,const char *destination,const char *name,const char *text){if(!source||!destination||!name||!text||!s_store_events)return;store_event_t e={.type=STORE_INCOMING};snprintf(e.source,sizeof(e.source),"%s",source);snprintf(e.destination,sizeof(e.destination),"%s",destination);snprintf(e.name,sizeof(e.name),"%s",name);snprintf(e.text,sizeof(e.text),"%s",text);if(xQueueSend(s_store_events,&e,0)!=pdTRUE){++s_dropped_incoming;mesh_storage_diag_t diag={.code="history_queue_drop",.detail="incoming history queue full"};(void)mesh_storage_submit_diag_event(&diag);}}

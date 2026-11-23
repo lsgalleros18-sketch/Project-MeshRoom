@@ -1,6 +1,7 @@
 #include "mesh_crypto.h"
 
 #include "psa/crypto.h"
+#include <stdio.h>
 
 /* The key is imported per call: at LoRa rates that cost is irrelevant.
  * shortcut: no cached key id, cache one if sustained throughput ever matters. */
@@ -25,6 +26,19 @@ static bool crypto_ready(void)
         ready = psa_crypto_init() == PSA_SUCCESS;
     }
     return ready;
+}
+
+bool mesh_crypto_key_fingerprint(const mesh_crypto_key_t *key, char out[9])
+{
+    uint8_t digest[32];
+    size_t length = 0;
+    if (!key || !out || !crypto_ready()) return false;
+    if (psa_hash_compute(PSA_ALG_SHA_256, key->bytes, MESH_CRYPTO_KEY_SIZE, digest,
+                         sizeof digest, &length) != PSA_SUCCESS ||
+        length != sizeof digest)
+        return false;
+    snprintf(out, 9, "%02x%02x%02x%02x", digest[0], digest[1], digest[2], digest[3]);
+    return true;
 }
 
 bool mesh_crypto_aead_seal(const mesh_crypto_key_t *key,

@@ -27,6 +27,10 @@ bool mesh_crypto_aead_open(const mesh_crypto_key_t *key,
                            const uint8_t *ciphertext_and_tag, size_t length,
                            uint8_t *out_plaintext);
 
+/* First 4 bytes of SHA-256(key) as 8 lowercase hex characters, so two nodes
+ * can be compared without revealing the key. `out` needs 9 bytes. */
+bool mesh_crypto_key_fingerprint(const mesh_crypto_key_t *key, char out[9]);
+
 /* C.1 frame seal/open, in place. AAD is header bytes 0..31 and the nonce comes
  * from the frame's own nonce fields, so a relay must set nonce_prefix and
  * nonce_counter before sealing. A failed open leaves the frame unchanged. */
