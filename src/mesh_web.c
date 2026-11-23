@@ -31,8 +31,6 @@ extern const size_t web_app_gz_size;
 #define NVS_NS "meshroom"
 #define MAX_BODY 512
 #define MAX_CLIENTS 4
-/* WPA2-PSK accepts 8 to 63 printable ASCII characters. */
-#define AP_PASSWORD_LEN 16
 #define HISTORY_CAPACITY 100
 #define STORE_EVENT_CAPACITY 16
 #define STATUS_CAPACITY 16
@@ -43,7 +41,6 @@ static SemaphoreHandle_t s_storage_lock;
 static mesh_boot_state_t s_boot_state;
 static char s_node_id[5], s_name[MESH_MAX_NAME_BYTES+1], s_radio[40]="Not started (setup required)";
 static char s_ssid[33];
-static char s_ap_password[AP_PASSWORD_LEN + 1];
 static uint8_t s_radio_version;
 static uint32_t s_boot_id;
 static bool s_factory_reset_pending;
@@ -301,19 +298,6 @@ esp_err_t mesh_web_factory_reset_physical(void)
     if(xTaskCreate(factory_reset_task,"mesh_reset",4096,NULL,5,NULL)!=pdPASS){xSemaphoreTake(s_storage_lock,portMAX_DELAY);s_factory_reset_pending=false;snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"failed");xSemaphoreGive(s_storage_lock);return ESP_ERR_NO_MEM;}
     return ESP_OK;
 }
-static esp_err_t factory_reset_handler(httpd_req_t *r)
-{
-    char body[65],compact[65];if(r->content_len<=0||r->content_len>=sizeof(body))return send_json(r,400,"{\"error\":\"invalid_confirmation\"}");
-    size_t length=0;while(length<(size_t)r->content_len){int n=httpd_req_recv(r,body+length,(size_t)r->content_len-length);if(n<=0)return send_json(r,400,"{\"error\":\"invalid_confirmation\"}");length+=(size_t)n;}body[length]=0;
-    size_t used=0;bool in_string=false,escaped=false;for(size_t i=0;i<length;++i){char c=body[i];if(!c)return send_json(r,400,"{\"error\":\"invalid_confirmation\"}");if(!in_string&&(c==' '||c=='\t'||c=='\r'||c=='\n'))continue;compact[used++]=c;if(in_string&&escaped)escaped=false;else if(in_string&&c=='\\')escaped=true;else if(c=='"')in_string=!in_string;}compact[used]=0;
-    if(strcmp(compact,"{\"confirm\":\"RESET\"}"))return send_json(r,400,"{\"error\":\"invalid_confirmation\"}");
-    xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool configured=s_boot_state==MESH_BOOT_CONFIGURED;xSemaphoreGive(s_storage_lock);
-    if(!configured)return send_json(r,409,"{\"error\":\"reset_unavailable_or_running\"}");
-    esp_err_t e=mesh_web_factory_reset_physical();
-    if(e==ESP_ERR_INVALID_STATE)return send_json(r,409,"{\"error\":\"reset_unavailable_or_running\"}");
-    if(e!=ESP_OK)return send_status_json(r,503,"Service Unavailable","{\"error\":\"reset_task_unavailable\"}");
-    return send_status_json(r,202,"Accepted","{\"accepted\":true,\"restarting\":true}");
-}
 static esp_err_t name_handler(httpd_req_t *r)
 {
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool configured=s_boot_state==MESH_BOOT_CONFIGURED&&!s_factory_reset_pending;xSemaphoreGive(s_storage_lock);
@@ -447,54 +431,9 @@ static void dns_task(void *unused)
         if(length)sendto(fd,response,length,0,(struct sockaddr *)&peer,peer_len);
     }
 }
-static void generate_ap_password(void)
-{
-    /* No 0/O or 1/l/I: the passphrase may be read off a serial console by hand. */
-    static const char alphabet[] =
-        "abcdefghijkmnpqrstuvwxyz23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-    for (size_t i = 0; i < (size_t)AP_PASSWORD_LEN; ++i)
-        s_ap_password[i] = alphabet[esp_random() % (sizeof(alphabet) - 1U)];
-    s_ap_password[AP_PASSWORD_LEN] = '\0';
-}
-
-/*
- * The AP passphrase is a per-device secret generated here and kept in NVS.
- * Anything derived from the MAC address, the node ID or a compiled-in constant
- * is public information, so it identifies the device without authenticating
- * anyone. NVS is erased by a factory reset, which therefore rotates it.
- */
-static void load_or_create_ap_password(void)
-{
-    nvs_handle_t handle = 0;
-    size_t length = sizeof(s_ap_password);
-    bool created = false;
-
-    if (nvs_open(NVS_NS, NVS_READWRITE, &handle) != ESP_OK) {
-        generate_ap_password();
-        ESP_LOGW(TAG, "NVS unavailable; AP password changes on every boot");
-        return;
-    }
-
-    if (nvs_get_str(handle, "ap_password", s_ap_password, &length) != ESP_OK ||
-        strlen(s_ap_password) < 8) {
-        generate_ap_password();
-        if (nvs_set_str(handle, "ap_password", s_ap_password) == ESP_OK &&
-            nvs_commit(handle) == ESP_OK) {
-            created = true;
-        } else {
-            ESP_LOGW(TAG, "AP password could not be saved; it changes on every boot");
-        }
-    }
-    nvs_close(handle);
-
-    /* Printed once, when the passphrase is created. A factory reset erases NVS,
-     * so the next boot creates and prints a new one. Never logged elsewhere. */
-    if (created) ESP_LOGW(TAG, "AP password created: %s", s_ap_password);
-}
-
 static esp_err_t web_start(void)
 {
-    static const httpd_uri_t uris[]={{.uri="/",.method=HTTP_GET,.handler=index_handler},{.uri="/generate_204",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/hotspot-detect.html",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/connecttest.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/ncsi.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/api/state",.method=HTTP_GET,.handler=state_handler},{.uri="/api/messages",.method=HTTP_GET,.handler=messages_handler},{.uri="/api/send",.method=HTTP_POST,.handler=send_handler},{.uri="/api/setup",.method=HTTP_POST,.handler=setup_handler},{.uri="/api/name",.method=HTTP_POST,.handler=name_handler},{.uri="/api/storage/test",.method=HTTP_GET,.handler=storage_test_status_handler},{.uri="/api/storage/test",.method=HTTP_POST,.handler=storage_test_start_handler},{.uri="/api/logs",.method=HTTP_GET,.handler=logs_handler},{.uri="/api/factory-reset",.method=HTTP_POST,.handler=factory_reset_handler}};
+    static const httpd_uri_t uris[]={{.uri="/",.method=HTTP_GET,.handler=index_handler},{.uri="/generate_204",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/hotspot-detect.html",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/connecttest.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/ncsi.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/api/state",.method=HTTP_GET,.handler=state_handler},{.uri="/api/messages",.method=HTTP_GET,.handler=messages_handler},{.uri="/api/send",.method=HTTP_POST,.handler=send_handler},{.uri="/api/setup",.method=HTTP_POST,.handler=setup_handler},{.uri="/api/name",.method=HTTP_POST,.handler=name_handler},{.uri="/api/storage/test",.method=HTTP_GET,.handler=storage_test_status_handler},{.uri="/api/storage/test",.method=HTTP_POST,.handler=storage_test_start_handler},{.uri="/api/logs",.method=HTTP_GET,.handler=logs_handler}};
     httpd_config_t c=HTTPD_DEFAULT_CONFIG(); c.max_open_sockets=7; c.max_uri_handlers=sizeof(uris)/sizeof(uris[0]); c.lru_purge_enable=true; c.stack_size=9216;
     esp_err_t e=httpd_start(&s_server,&c); if(e!=ESP_OK)return e;
     for(size_t i=0;i<sizeof(uris)/sizeof(uris[0]);++i)if((e=httpd_register_uri_handler(s_server,&uris[i]))!=ESP_OK){ESP_LOGE(TAG,"URI registration failed for %s: %s",uris[i].uri,esp_err_to_name(e));httpd_stop(s_server);s_server=NULL;return e;}
@@ -517,17 +456,15 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
             nvs_close(h);
         } else if(e==ESP_ERR_NVS_NOT_FOUND)s_boot_state=MESH_BOOT_UNCONFIGURED;else s_boot_state=MESH_BOOT_STORAGE_ERROR;
     }
-    load_or_create_ap_password();
     esp_netif_init(); if(esp_event_loop_create_default()!=ESP_OK)return ESP_FAIL; s_ap_netif=esp_netif_create_default_wifi_ap();if(!s_ap_netif)return ESP_FAIL;
     if(s_boot_state!=MESH_BOOT_CONFIGURED){uint8_t offer_dns=1;esp_err_t dns_option=esp_netif_dhcps_option(s_ap_netif,ESP_NETIF_OP_SET,ESP_NETIF_DOMAIN_NAME_SERVER,&offer_dns,sizeof(offer_dns));if(dns_option!=ESP_OK)ESP_LOGW(TAG,"could not offer AP DNS address: %s",esp_err_to_name(dns_option));}
     wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();if((e=esp_wifi_init(&cfg))!=ESP_OK)return e;
     wifi_config_t ap={0}; const char *ssid="Project Meshroom - Setup"; if(s_boot_state==MESH_BOOT_CONFIGURED){snprintf(s_ssid,sizeof(s_ssid),"Project Meshroom - %s",s_node_id);ssid=s_ssid;} else snprintf(s_ssid,sizeof(s_ssid),"Project Meshroom - Setup");
     if(strlen(ssid)>32)return ESP_ERR_INVALID_SIZE;
     memcpy(ap.ap.ssid,ssid,strlen(ssid));ap.ap.ssid_len=(uint8_t)strlen(ssid);ap.ap.max_connection=MAX_CLIENTS;
-    /* An open AP let anyone in range reach the reset, setup, rename and send
-     * endpoints. Association now requires the per-device passphrase. */
-    ap.ap.authmode=WIFI_AUTH_WPA2_PSK;
-    memcpy(ap.ap.password,s_ap_password,strlen(s_ap_password));
+    /* Open AP on purpose: the public chat is joinable by anyone in range, so
+     * nothing here authenticates a client (see MASTERLIST 2026-11-23). */
+    ap.ap.authmode=WIFI_AUTH_OPEN;
     if((e=esp_wifi_set_mode(WIFI_MODE_AP))!=ESP_OK||(e=esp_wifi_set_config(WIFI_IF_AP,&ap))!=ESP_OK||(e=esp_wifi_start())!=ESP_OK)return e;
     if((e=web_start())!=ESP_OK)return e;
     if(s_boot_state!=MESH_BOOT_CONFIGURED&&xTaskCreate(dns_task,"mesh_dns",3072,NULL,4,NULL)!=pdPASS)ESP_LOGW(TAG,"captive DNS task unavailable; use http://192.168.4.1");

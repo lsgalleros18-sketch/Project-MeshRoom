@@ -60,6 +60,7 @@ run_suite dns      test_dns.c ../../src/mesh_dns.c
 run_suite storage  test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c
 run_suite sdtest   test_sdtest.c ../../src/mesh_sdtest_core.c
 run_suite filter   test_filter.c ../../src/mesh_filter.c
+run_suite crypto   test_crypto.c ../../src/mesh_crypto.c ../../src/mesh_protocol.c mesh_crypto_double.c
 
 echo "passed=$passed failed=$failed policy-refused=$refused"
 [ $((failed + refused)) -eq 0 ]

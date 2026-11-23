@@ -253,10 +253,20 @@ bool mesh_v3_ack_decode(const uint8_t *payload, size_t length,
     return true;
 }
 
+/* C.1 nonce: per-transmitter prefix, then the counter, both little endian. */
+void mesh_v3_nonce(uint32_t prefix, uint64_t counter, uint8_t out[MESH_V3_NONCE_SIZE])
+{
+    v3_put32(out, prefix);
+    v3_put64(out + 4, counter);
+}
+
 bool mesh_v3_frame_serialize(const mesh_v3_frame_t *f, uint8_t *out, size_t cap, size_t *out_len)
 {
     if (!f || !out || !out_len) return false;
     if (!v3_type_valid(f->type) || (f->flags & (uint8_t)~MESH_V3_FLAG_BROADCAST)) return false;
+    if (f->destination_node > 9999) return false;
+    if (((f->flags & MESH_V3_FLAG_BROADCAST) != 0) != (f->destination_node == 0)) return false;
+    if (f->type == MESH_TYPE_ACK && f->destination_node == 0) return false;
     if (!v3_node_valid(f->origin_node) || !v3_node_valid(f->tx_node)) return false;
     if (!f->origin_hop_limit || f->origin_hop_limit > MESH_V3_MAX_HOP_LIMIT) return false;
     if (!f->remaining_hops || f->remaining_hops > f->origin_hop_limit) return false;
@@ -267,6 +277,7 @@ bool mesh_v3_frame_serialize(const mesh_v3_frame_t *f, uint8_t *out, size_t cap,
     out[MESH_V3_OFF_VERSION] = MESH_V3_VERSION;
     out[MESH_V3_OFF_TYPE] = f->type;
     out[MESH_V3_OFF_FLAGS] = f->flags;
+    v3_put16(&out[MESH_V3_OFF_DESTINATION], f->destination_node);
     v3_put16(&out[MESH_V3_OFF_ORIGIN_NODE], f->origin_node);
     v3_put64(&out[MESH_V3_OFF_ORIGIN_SEQ], f->origin_seq);
     out[MESH_V3_OFF_ORIGIN_HOP_LIMIT] = f->origin_hop_limit;
@@ -289,9 +300,14 @@ mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t n, mesh_v3_frame
     uint8_t type = buf[MESH_V3_OFF_TYPE];
     if (!v3_type_valid(type)) return MESH_V3_ERR_TYPE;
     if (buf[MESH_V3_OFF_FLAGS] & (uint8_t)~MESH_V3_FLAG_BROADCAST) return MESH_V3_ERR_FLAGS;
+    uint16_t destination_node = v3_get16(&buf[MESH_V3_OFF_DESTINATION]);
+    if (((buf[MESH_V3_OFF_FLAGS] & MESH_V3_FLAG_BROADCAST) != 0) != (destination_node == 0))
+        return MESH_V3_ERR_FLAGS;
     uint16_t origin_node = v3_get16(&buf[MESH_V3_OFF_ORIGIN_NODE]);
     uint16_t tx_node = v3_get16(&buf[MESH_V3_OFF_TX_NODE]);
-    if (!v3_node_valid(origin_node) || !v3_node_valid(tx_node)) return MESH_V3_ERR_NODE;
+    if (destination_node > 9999 || !v3_node_valid(origin_node) || !v3_node_valid(tx_node))
+        return MESH_V3_ERR_NODE;
+    if (type == MESH_TYPE_ACK && destination_node == 0) return MESH_V3_ERR_NODE;
     uint8_t hop_limit = buf[MESH_V3_OFF_ORIGIN_HOP_LIMIT];
     uint8_t hops = buf[MESH_V3_OFF_REMAINING_HOPS];
     if (!hop_limit || hop_limit > MESH_V3_MAX_HOP_LIMIT || !hops || hops > hop_limit)
@@ -303,6 +319,7 @@ mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t n, mesh_v3_frame
     memset(out, 0, sizeof(*out));
     out->type = type;
     out->flags = buf[MESH_V3_OFF_FLAGS];
+    out->destination_node = destination_node;
     out->origin_node = origin_node;
     out->origin_seq = v3_get64(&buf[MESH_V3_OFF_ORIGIN_SEQ]);
     out->origin_hop_limit = hop_limit;

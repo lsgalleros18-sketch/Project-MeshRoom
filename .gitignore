@@ -11,3 +11,9 @@ tests/host/test_sdtest
 .vscode/launch.json
 .vscode/ipch
 .claude/settings.local.json
+
+.venv/
+tests/host/test_filter
+tests/host/test_crypto
+tests/host/test_radio
+tests/host/test_*.exe

@@ -71,9 +71,9 @@ mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t length,
  * migrates, v2 above is still what main.c transmits. */
 #define MESH_V3_VERSION 3
 #define MESH_TYPE_HELLO 0x03
-#define MESH_V3_HEADER_SIZE 30
+#define MESH_V3_HEADER_SIZE 32
 #define MESH_V3_TAG_SIZE 16
-#define MESH_V3_MAX_PAYLOAD 209
+#define MESH_V3_MAX_PAYLOAD 207
 #define MESH_V3_MAX_FRAME (MESH_V3_HEADER_SIZE + MESH_V3_MAX_PAYLOAD + MESH_V3_TAG_SIZE)
 #define MESH_V3_MAX_NAME_BYTES 20
 #define MESH_V3_MAX_TEXT_BYTES 120
@@ -83,26 +83,29 @@ mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t length,
 #define MESH_V3_OFF_VERSION 0
 #define MESH_V3_OFF_TYPE 1
 #define MESH_V3_OFF_FLAGS 2
-#define MESH_V3_OFF_ORIGIN_NODE 3
-#define MESH_V3_OFF_ORIGIN_SEQ 5
-#define MESH_V3_OFF_ORIGIN_HOP_LIMIT 13
-#define MESH_V3_OFF_REMAINING_HOPS 14
-#define MESH_V3_OFF_TX_NODE 15
-#define MESH_V3_OFF_NONCE_PREFIX 17
-#define MESH_V3_OFF_NONCE_COUNTER 21
-#define MESH_V3_OFF_PAYLOAD_LENGTH 29
+#define MESH_V3_OFF_DESTINATION 3
+#define MESH_V3_OFF_ORIGIN_NODE 5
+#define MESH_V3_OFF_ORIGIN_SEQ 7
+#define MESH_V3_OFF_ORIGIN_HOP_LIMIT 15
+#define MESH_V3_OFF_REMAINING_HOPS 16
+#define MESH_V3_OFF_TX_NODE 17
+#define MESH_V3_OFF_NONCE_PREFIX 19
+#define MESH_V3_OFF_NONCE_COUNTER 23
+#define MESH_V3_OFF_PAYLOAD_LENGTH 31
+#define MESH_V3_NONCE_SIZE 12
 #define MESH_V3_OFF_PAYLOAD MESH_V3_HEADER_SIZE
 #define MESH_V3_OFF_TAG(payload_length) (MESH_V3_OFF_PAYLOAD + (payload_length))
 #define MESH_V3_FRAME_SIZE(payload_length) (MESH_V3_OFF_TAG(payload_length) + MESH_V3_TAG_SIZE)
 
 _Static_assert(MESH_V3_OFF_PAYLOAD_LENGTH + 1 == MESH_V3_HEADER_SIZE,
-               "C.1 header is 30 bytes");
+               "C.1 header is 32 bytes");
 _Static_assert(MESH_V3_MAX_FRAME == MESH_RADIO_PACKET_LIMIT,
                "C.1 frame is at most 255 bytes");
 
 typedef struct {
     uint8_t type;
     uint8_t flags;
+    uint16_t destination_node; /* 0 broadcasts; flag bit0 must agree */
     uint16_t origin_node;
     uint64_t origin_seq;
     uint8_t origin_hop_limit;
@@ -128,6 +131,8 @@ bool mesh_v3_ack_encode(uint16_t origin_node, uint64_t origin_seq,
                         uint8_t out[MESH_V3_ACK_PAYLOAD_SIZE]);
 bool mesh_v3_ack_decode(const uint8_t *payload, size_t length,
                         uint16_t *origin_node, uint64_t *origin_seq);
+void mesh_v3_nonce(uint32_t prefix, uint64_t counter,
+                   uint8_t out[MESH_V3_NONCE_SIZE]);
 bool mesh_v3_frame_serialize(const mesh_v3_frame_t *frame, uint8_t *out,
                              size_t capacity, size_t *out_length);
 mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t length,

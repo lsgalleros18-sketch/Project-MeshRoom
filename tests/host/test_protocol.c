@@ -66,9 +66,10 @@ int main(void) {
     vf.tx_node = 42; vf.nonce_prefix = 0x11223344; vf.nonce_counter = 9;
     vf.payload_length = (uint8_t)v3plen; vf.tag[0] = 0xA5; vf.tag[15] = 0x5A;
     assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
-    assert(v3n == MESH_V3_FRAME_SIZE(12) && v3n == 58);
+    assert(v3n == MESH_V3_FRAME_SIZE(12) && v3n == 60);
     assert(v3f[MESH_V3_OFF_VERSION] == MESH_V3_VERSION && v3f[MESH_V3_OFF_TYPE] == MESH_TYPE_DATA &&
            v3f[MESH_V3_OFF_FLAGS] == MESH_V3_FLAG_BROADCAST);
+    assert(v3f[MESH_V3_OFF_DESTINATION] == 0 && v3f[MESH_V3_OFF_DESTINATION + 1] == 0);
     assert(v3f[MESH_V3_OFF_ORIGIN_NODE] == 1 && v3f[MESH_V3_OFF_ORIGIN_NODE + 1] == 0 &&
            v3f[MESH_V3_OFF_ORIGIN_SEQ] == 7);
     assert(v3f[MESH_V3_OFF_TX_NODE] == 42 && v3f[MESH_V3_OFF_TX_NODE + 1] == 0);
@@ -77,8 +78,8 @@ int main(void) {
     assert(v3f[MESH_V3_OFF_PAYLOAD_LENGTH] == 12 && v3f[MESH_V3_OFF_TAG(12)] == 0xA5 &&
            v3f[MESH_V3_OFF_TAG(12) + 15] == 0x5A);
     assert(mesh_v3_frame_parse(v3f, v3n, &vg) == MESH_V3_OK);
-    assert(vg.type == MESH_TYPE_DATA && vg.flags == MESH_V3_FLAG_BROADCAST && vg.origin_node == 1 &&
-           vg.origin_seq == 7);
+    assert(vg.type == MESH_TYPE_DATA && vg.flags == MESH_V3_FLAG_BROADCAST &&
+           vg.destination_node == 0 && vg.origin_node == 1 && vg.origin_seq == 7);
     assert(vg.origin_hop_limit == 4 && vg.remaining_hops == 4 && vg.tx_node == 42);
     assert(vg.nonce_prefix == 0x11223344 && vg.nonce_counter == 9 && vg.payload_length == 12);
     assert(memcmp(vg.payload, vf.payload, 12) == 0 && vg.tag[0] == 0xA5 && vg.tag[15] == 0x5A);
@@ -117,13 +118,15 @@ int main(void) {
     vf.remaining_hops = 0; assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
     vf.remaining_hops = MESH_V3_MAX_HOP_LIMIT;
     vf.type = MESH_TYPE_ACK; assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
+    vf.flags = 0; vf.destination_node = 42;
     memcpy(vf.payload, v3ack, MESH_V3_ACK_PAYLOAD_SIZE); vf.payload_length = MESH_V3_ACK_PAYLOAD_SIZE;
     assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n) &&
            v3n == MESH_V3_FRAME_SIZE(MESH_V3_ACK_PAYLOAD_SIZE));
     assert(mesh_v3_frame_parse(v3f, v3n, &vg) == MESH_V3_OK && vg.type == MESH_TYPE_ACK &&
            vg.payload_length == MESH_V3_ACK_PAYLOAD_SIZE);
     vf.type = MESH_TYPE_HELLO; vf.payload_length = 0;
-    assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n) && v3n == 46);
+    vf.flags = MESH_V3_FLAG_BROADCAST; vf.destination_node = 0;
+    assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n) && v3n == 48);
     assert(!mesh_v3_frame_serialize(&vf, v3f, v3n - 1, &v3n));
     assert(mesh_v3_frame_parse(v3f, v3n, &vg) == MESH_V3_OK && vg.type == MESH_TYPE_HELLO &&
            vg.payload_length == 0);
@@ -131,7 +134,24 @@ int main(void) {
     assert(mesh_v3_payload_encode(v3_name20, v3_text120, vf.payload, sizeof(vf.payload), &v3plen) &&
            v3plen == 142);
     vf.payload_length = (uint8_t)v3plen;
-    assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n) && v3n == 188);
+    assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n) && v3n == 190);
     assert(mesh_v3_frame_parse(v3f, v3n, &vg) == MESH_V3_OK && vg.payload_length == 142);
+    /* Unicast: destination_node set, broadcast flag clear. */
+    vf.flags = 0; vf.destination_node = 321;
+    assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
+    assert(v3f[MESH_V3_OFF_DESTINATION] == 0x41 && v3f[MESH_V3_OFF_DESTINATION + 1] == 0x01);
+    assert(mesh_v3_frame_parse(v3f, v3n, &vg) == MESH_V3_OK && vg.destination_node == 321 &&
+           vg.flags == 0);
+    memcpy(v3bad, v3f, v3n); v3bad[MESH_V3_OFF_DESTINATION] = 0; v3bad[MESH_V3_OFF_DESTINATION + 1] = 0;
+    assert(mesh_v3_frame_parse(v3bad, v3n, &vg) == MESH_V3_ERR_FLAGS);
+    memcpy(v3bad, v3f, v3n); v3bad[MESH_V3_OFF_DESTINATION] = 0x10; v3bad[MESH_V3_OFF_DESTINATION + 1] = 0x27;
+    assert(mesh_v3_frame_parse(v3bad, v3n, &vg) == MESH_V3_ERR_NODE);
+    vf.destination_node = 0; assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
+    vf.flags = MESH_V3_FLAG_BROADCAST; vf.destination_node = 5;
+    assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
+    vf.destination_node = 0; vf.type = MESH_TYPE_ACK;
+    assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
+    vf.type = MESH_TYPE_DATA; vf.destination_node = 10000;
+    assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
     return 0;
 }

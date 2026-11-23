@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror
 
 .PHONY: test clean
-test: test_protocol test_manager test_dns test_storage test_sdtest test_filter
+test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio
 
 test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h
 	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c -o $@
@@ -28,5 +28,13 @@ test_filter: test_filter.c ../../src/mesh_filter.c ../../src/mesh_filter.h
 	$(CC) $(CFLAGS) -I../../src test_filter.c ../../src/mesh_filter.c -o $@
 	./$@
 
+test_radio: test_radio.c ../../src/mesh_radio.c ../../src/mesh_radio.h
+	$(CC) $(CFLAGS) -I. -I../../src test_radio.c ../../src/mesh_radio.c -o $@
+	./$@
+
+test_crypto: test_crypto.c ../../src/mesh_crypto.c ../../src/mesh_crypto.h mesh_crypto_double.c ../../src/mesh_protocol.c
+	$(CC) $(CFLAGS) -I../../src test_crypto.c ../../src/mesh_crypto.c ../../src/mesh_protocol.c mesh_crypto_double.c -o $@
+	./$@
+
 clean:
-	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter
+	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio
