@@ -17,3 +17,5 @@ tests/host/test_filter
 tests/host/test_crypto
 tests/host/test_radio
 tests/host/test_*.exe
+tests/host/test_relay
+tests/host/test_mesh

@@ -471,7 +471,7 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
     if(s_boot_state==MESH_BOOT_CONFIGURED){memcpy(node_id,s_node_id,sizeof(s_node_id));memcpy(display_name,s_name,sizeof(s_name));}
     *state=s_boot_state;ESP_LOGI(TAG,"AP ready: %s, boot state %d",ssid,(int)s_boot_state);return ESP_OK;
 }
-size_t mesh_web_max_message_bytes(void){xSemaphoreTake(s_storage_lock,portMAX_DELAY);size_t n=mesh_max_message_bytes(strlen(s_name));xSemaphoreGive(s_storage_lock);return n;}
+size_t mesh_web_max_message_bytes(void){xSemaphoreTake(s_storage_lock,portMAX_DELAY);size_t n=mesh_v3_max_message_bytes(strlen(s_name));xSemaphoreGive(s_storage_lock);return n;}
 uint32_t mesh_web_boot_id(void){return s_boot_id;}
 void mesh_web_copy_name(char name[MESH_MAX_NAME_BYTES+1]){if(!name)return;xSemaphoreTake(s_storage_lock,portMAX_DELAY);memcpy(name,s_name,sizeof(s_name));xSemaphoreGive(s_storage_lock);}
 void mesh_web_radio_state(const char *state,uint8_t version){if(state){xSemaphoreTake(s_storage_lock,portMAX_DELAY);snprintf(s_radio,sizeof(s_radio),"%s",state);s_radio_version=version;xSemaphoreGive(s_storage_lock);}}

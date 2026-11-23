@@ -233,6 +233,13 @@ bool mesh_v3_payload_decode(const uint8_t *p, size_t n, mesh_data_view_t *out)
     return true;
 }
 
+size_t mesh_v3_max_message_bytes(size_t nn)
+{
+    if (!nn || nn > MESH_V3_MAX_NAME_BYTES || MESH_V3_MAX_PAYLOAD <= 2 + nn) return 0;
+    size_t room = MESH_V3_MAX_PAYLOAD - 2 - nn;
+    return room < MESH_V3_MAX_TEXT_BYTES ? room : MESH_V3_MAX_TEXT_BYTES;
+}
+
 bool mesh_v3_ack_encode(uint16_t origin_node, uint64_t origin_seq,
                         uint8_t out[MESH_V3_ACK_PAYLOAD_SIZE])
 {
@@ -292,7 +299,8 @@ bool mesh_v3_frame_serialize(const mesh_v3_frame_t *f, uint8_t *out, size_t cap,
     return true;
 }
 
-mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t n, mesh_v3_frame_t *out)
+static mesh_v3_result_t v3_parse(const uint8_t *buf, size_t n, mesh_v3_frame_t *out,
+                                 bool sealed)
 {
     if (!buf || !out || n < (size_t)MESH_V3_FRAME_SIZE(0) || n > (size_t)MESH_V3_MAX_FRAME)
         return MESH_V3_ERR_LENGTH;
@@ -315,7 +323,8 @@ mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t n, mesh_v3_frame
     uint8_t plen = buf[MESH_V3_OFF_PAYLOAD_LENGTH];
     if (plen > MESH_V3_MAX_PAYLOAD) return MESH_V3_ERR_PAYLOAD;
     if (n != (size_t)MESH_V3_FRAME_SIZE(plen)) return MESH_V3_ERR_LENGTH;
-    if (!v3_payload_valid(type, &buf[MESH_V3_OFF_PAYLOAD], plen)) return MESH_V3_ERR_PAYLOAD;
+    if (type == MESH_TYPE_ACK && plen != MESH_V3_ACK_PAYLOAD_SIZE) return MESH_V3_ERR_PAYLOAD;
+    if (!sealed && !v3_payload_valid(type, &buf[MESH_V3_OFF_PAYLOAD], plen)) return MESH_V3_ERR_PAYLOAD;
     memset(out, 0, sizeof(*out));
     out->type = type;
     out->flags = buf[MESH_V3_OFF_FLAGS];
@@ -331,4 +340,14 @@ mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t n, mesh_v3_frame
     memcpy(out->payload, &buf[MESH_V3_OFF_PAYLOAD], plen);
     memcpy(out->tag, &buf[MESH_V3_OFF_TAG(plen)], MESH_V3_TAG_SIZE);
     return MESH_V3_OK;
+}
+
+mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t n, mesh_v3_frame_t *out)
+{
+    return v3_parse(buf, n, out, false);
+}
+
+mesh_v3_result_t mesh_v3_frame_parse_wire(const uint8_t *buf, size_t n, mesh_v3_frame_t *out)
+{
+    return v3_parse(buf, n, out, true);
 }

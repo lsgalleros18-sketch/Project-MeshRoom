@@ -172,6 +172,22 @@ int main(void)
 
     /* Broadcasts never occupy a pending slot, so they cannot leak one. */
     assert(mesh_manager_reserve(&manager, "1", "*", body, sizeof(body), &id) < 0);
+
+    /* v3 ACK: the sequence names the message and the peer must match. */
+    mesh_manager_init(&manager, 21);
+    slot = mesh_manager_reserve(&manager, "1", "9", body, sizeof(body), &id);
+    assert(slot >= 0);
+    manager.pending[slot].origin_seq = 1234567890123ULL;
+    manager.pending[slot].message_id = (uint32_t)1234567890123ULL;
+    manager.pending[slot].local_handle = 0x55;
+    mesh_manager_commit(&manager, (size_t)slot);
+    mesh_manager_tx_done(&manager, (uint32_t)1234567890123ULL, 0);
+    local_handle = 0;
+    assert(!mesh_manager_acknowledge(&manager, (uint32_t)1234567890123ULL, "8", &local_handle));
+    assert(mesh_manager_acknowledge(&manager, (uint32_t)1234567890123ULL, "9", &local_handle) &&
+           local_handle == 0x55);
+    assert(manager.pending[slot].state == MESH_SLOT_FREE);
+    assert(!mesh_manager_acknowledge(&manager, (uint32_t)1234567890123ULL, "9", NULL));
     return 0;
 }
 

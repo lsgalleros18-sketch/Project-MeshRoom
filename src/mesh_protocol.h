@@ -127,6 +127,8 @@ bool mesh_v3_payload_encode(const char *name, const char *text, uint8_t *out,
                             size_t capacity, size_t *out_length);
 bool mesh_v3_payload_decode(const uint8_t *payload, size_t length,
                             mesh_data_view_t *out);
+/* Longest text that fits beside a name of this length, capped by C.1. */
+size_t mesh_v3_max_message_bytes(size_t name_length);
 bool mesh_v3_ack_encode(uint16_t origin_node, uint64_t origin_seq,
                         uint8_t out[MESH_V3_ACK_PAYLOAD_SIZE]);
 bool mesh_v3_ack_decode(const uint8_t *payload, size_t length,
@@ -137,5 +139,9 @@ bool mesh_v3_frame_serialize(const mesh_v3_frame_t *frame, uint8_t *out,
                              size_t capacity, size_t *out_length);
 mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t length,
                                      mesh_v3_frame_t *out);
+/* Wire form is sealed, so its payload cannot be read before the AEAD opens it;
+ * this skips the payload-content checks and keeps the length checks. */
+mesh_v3_result_t mesh_v3_frame_parse_wire(const uint8_t *buf, size_t length,
+                                          mesh_v3_frame_t *out);
 
 #endif

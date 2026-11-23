@@ -91,6 +91,23 @@ bool mesh_manager_ack(mesh_manager_t *manager, const char *local_id, const mesh_
     return false;
 }
 
+bool mesh_manager_acknowledge(mesh_manager_t *manager, uint32_t origin_seq_low,
+                              const char *from, uint32_t *local_handle)
+{
+    if (!manager || !from) return false;
+    for (size_t i = 0; i < (size_t)MESH_PENDING_CAPACITY; ++i) {
+        mesh_pending_entry_t *entry = &manager->pending[i];
+        if (entry->state == MESH_SLOT_PENDING && entry->message_id == origin_seq_low &&
+            mesh_node_id_equal(entry->destination, from)) {
+            entry->state = MESH_SLOT_DELIVERED;
+            if (local_handle) *local_handle = entry->local_handle;
+            mesh_manager_release(manager, i);
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Attempt N waits MESH_ACK_TIMEOUT_MS << (N - 1): 2 s, 4 s, then 8 s. */
 static uint64_t ack_timeout_ms(uint8_t attempt)
 {
@@ -115,6 +132,7 @@ size_t mesh_manager_expire(mesh_manager_t *manager, uint64_t now_ms,
         mesh_expire_result_t *result = &out[count++];
         result->slot = i;
         result->message_id = entry->message_id;
+        result->origin_seq = entry->origin_seq;
         result->local_handle = entry->local_handle;
         result->payload_length = entry->payload_length;
         result->retry = entry->retry_count < MESH_MAX_TX_ATTEMPTS;

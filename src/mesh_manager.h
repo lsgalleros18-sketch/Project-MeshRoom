@@ -21,6 +21,7 @@ typedef struct {
     uint32_t local_handle;
     char source[MESH_NODE_ID_LEN + 1];
     char destination[MESH_NODE_ID_LEN + 1];
+    uint64_t origin_seq; /* v3 identity; message_id is its low 32 bits */
     uint8_t payload[MESH_MAX_PAYLOAD];
     uint8_t payload_length;
     uint8_t retry_count;
@@ -39,6 +40,7 @@ typedef struct { bool deliver; bool acknowledge; bool duplicate; } mesh_duplicat
 typedef struct {
     size_t slot;
     uint32_t message_id;
+    uint64_t origin_seq;
     uint32_t local_handle;
     bool retry;
     char source[MESH_NODE_ID_LEN + 1];
@@ -56,6 +58,10 @@ void mesh_manager_release(mesh_manager_t *manager, size_t slot);
 void mesh_manager_tx_done(mesh_manager_t *manager, uint32_t id, uint64_t timestamp_ms);
 void mesh_manager_tx_failed(mesh_manager_t *manager, uint32_t id);
 bool mesh_manager_ack(mesh_manager_t *manager, const char *local_id, const mesh_packet_t *ack, uint32_t *local_handle);
+/* Protocol v3 has no 32-bit message ID: the ACK names (origin node, origin seq)
+ * and the pending slot is found by the sequence's low 32 bits plus the peer. */
+bool mesh_manager_acknowledge(mesh_manager_t *manager, uint32_t origin_seq_low,
+                              const char *from, uint32_t *local_handle);
 size_t mesh_manager_expire(mesh_manager_t *manager, uint64_t now_ms,
                            mesh_expire_result_t *out, size_t capacity);
 void mesh_manager_defer(mesh_manager_t *manager, size_t slot, uint64_t now_ms);

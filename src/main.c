@@ -11,6 +11,10 @@
 #include "mesh_storage.h"
 #include "mesh_memory.h"
 #include "mesh_radio.h"
+#include "mesh_crypto.h"
+#include "mesh_filter.h"
+#include "mesh_node.h"
+#include "mesh_relay.h"
 
 #include "driver/gpio.h"
 #include "driver/rmt_tx.h"
@@ -18,7 +22,9 @@
 #include "driver/uart.h"
 #include "esp_err.h"
 #include "esp_random.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "nvs.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -48,6 +54,7 @@
 #define NODE_ID_MAX_LENGTH  MESH_NODE_ID_LEN
 #define DATA_QUEUE_DEPTH 4
 #define ACK_QUEUE_DEPTH 4
+#define RELAY_QUEUE_DEPTH 4
 #define SERIAL_LINE_LENGTH  256
 #define SERIAL_UART_NUM      UART_NUM_0
 #define SERIAL_UART_RX_BUFFER_SIZE 2048
@@ -61,12 +68,13 @@ typedef struct {
 } serial_command_t;
 
 typedef struct {
-    uint8_t bytes[MESH_MAX_PACKET_SIZE];
+    uint8_t bytes[MESH_V3_MAX_FRAME];
     uint16_t length;
     uint32_t message_id;
     uint32_t local_handle;
     uint8_t type;
     bool awaiting_ack;
+    uint64_t due_ms; /* relay only: earliest time this frame may go out */
 } tx_item_t;
 
 /* Queue copies are by value: 4 DATA + 4 ACK items use about 2.1 KiB. */
@@ -81,8 +89,17 @@ static char s_node_id[NODE_ID_MAX_LENGTH + 1] = "NODE_UNSET";
 static char s_display_name[MESH_MAX_NAME_BYTES + 1] = "Mesh Node";
 /* CLI submits and radio reports results through the manager under s_manager_mutex. */
 static mesh_manager_t s_message_manager;
-/* RX duplicate history is owned and accessed only by radio_task. */
-static mesh_duplicate_cache_t s_duplicates;
+/* Frame acceptance is owned by radio_task; see mesh_node.h. */
+static mesh_node_t s_node;
+static mesh_dedup_entry_t *s_dedup_entries;
+static mesh_crypto_key_t s_key;
+static uint32_t s_nonce_prefix;
+static mesh_counter_block_t s_seq_block;
+static mesh_counter_block_t s_nonce_block;
+static SemaphoreHandle_t s_counter_mutex;
+static QueueHandle_t s_relay_queue;
+static uint16_t s_self_node;
+static uint32_t s_relay_drops;
 static uint32_t s_ack_queue_overflows;
 static uint32_t s_ack_tx_failures;
 static uint8_t s_consecutive_acks;
@@ -121,40 +138,130 @@ static void copy_node_id(char id[MESH_NODE_ID_LEN + 1])
     xSemaphoreGive(s_manager_mutex);
 }
 
+static uint16_t node_number(const char *id)
+{
+    unsigned value = 0;
+    for (const char *p = id; p && *p >= '0' && *p <= '9'; ++p) value = value * 10U + (unsigned)(*p - '0');
+    return (uint16_t)value;
+}
+
+static void node_string(uint16_t node, char out[6])
+{
+    snprintf(out, 6, "%u", (unsigned)node);
+}
+
+/* A 256-value block is reserved in NVS before use, so a reboot can only skip
+ * the unused tail of its block and never hands out a value twice. */
+static uint64_t take_counter(mesh_counter_block_t *block, const char *nvs_key)
+{
+    uint64_t value = 0;
+    if (!block || !nvs_key || !s_counter_mutex) return 0;
+    xSemaphoreTake(s_counter_mutex, portMAX_DELAY);
+    if (!mesh_counter_block_take(block, &value)) {
+        nvs_handle_t h;
+        uint64_t stored = block->limit;
+        if (nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK) {
+            (void)nvs_get_u64(h, nvs_key, &stored);
+            mesh_counter_block_init(block, stored);
+            (void)nvs_set_u64(h, nvs_key, mesh_counter_block_persist(block));
+            (void)nvs_commit(h);
+            nvs_close(h);
+        }
+        if (!mesh_counter_block_take(block, &value)) value = 0;
+    }
+    xSemaphoreGive(s_counter_mutex);
+    return value;
+}
+
+/* shortcut: one build-time shared key until provisioning exists (Phase 3),
+ * replaced by key material entered once by the operator. */
+static const uint8_t s_dev_key[MESH_CRYPTO_KEY_SIZE] = {
+    0x4d,0x65,0x73,0x68,0x52,0x6f,0x6f,0x6d,0x20,0x64,0x65,0x76,0x20,0x6b,0x65,0x79,
+    0x20,0x6e,0x6f,0x74,0x20,0x61,0x20,0x73,0x65,0x63,0x72,0x65,0x74,0x21,0x21,0x21
+};
+
+static void keys_load(void)
+{
+    nvs_handle_t h;
+    bool stored = false;
+    if (nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK) {
+        size_t length = sizeof s_key.bytes;
+        stored = nvs_get_blob(h, "mesh_key", s_key.bytes, &length) == ESP_OK &&
+                 length == sizeof s_key.bytes;
+        uint32_t prefix = 0;
+        if (nvs_get_u32(h, "nonce_prefix", &prefix) != ESP_OK) {
+            prefix = esp_random();
+            (void)nvs_set_u32(h, "nonce_prefix", prefix);
+        }
+        s_nonce_prefix = prefix;
+        uint64_t seq = 0, nonce = 0;
+        (void)nvs_get_u64(h, "seq_next", &seq);
+        (void)nvs_get_u64(h, "nonce_next", &nonce);
+        if (seq == 0) seq = 1;
+        if (nonce == 0) nonce = 1;
+        mesh_counter_block_init(&s_seq_block, seq);
+        mesh_counter_block_init(&s_nonce_block, nonce);
+        (void)nvs_set_u64(h, "seq_next", mesh_counter_block_persist(&s_seq_block));
+        (void)nvs_set_u64(h, "nonce_next", mesh_counter_block_persist(&s_nonce_block));
+        (void)nvs_commit(h);
+        nvs_close(h);
+    }
+    if (!stored) {
+        memcpy(s_key.bytes, s_dev_key, sizeof s_dev_key);
+        printf("[CRYPTO] No stored key; using the build-time development key.\n");
+    }
+    printf("[CRYPTO] Nonce prefix %08x\n", (unsigned)s_nonce_prefix);
+}
+
 static bool mesh_send(const char *destination, const uint8_t *payload, size_t length, uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error)
 {
     bool broadcast = mesh_node_id_is_broadcast(destination);
-    uint8_t encoded_payload[MESH_MAX_PAYLOAD]; size_t encoded_length = 0;
     if(error)*error=MESH_WEB_SEND_INTERNAL;
     char active_name[MESH_MAX_NAME_BYTES + 1]; mesh_web_copy_name(active_name);
+    uint8_t encoded[MESH_V3_MAX_PAYLOAD]; size_t encoded_length = 0;
     if ((!broadcast && !mesh_node_id_numeric_valid(destination)) || !payload || length == 0 ||
-        !mesh_data_payload_encode(active_name, (const char *)payload, encoded_payload, sizeof(encoded_payload), &encoded_length)) return false;
+        !mesh_v3_payload_encode(active_name, (const char *)payload, encoded, sizeof(encoded), &encoded_length)) return false;
 
     xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
-    if (strcmp(s_node_id, "NODE_UNSET") == 0) { xSemaphoreGive(s_manager_mutex); return false; }
-    uint32_t id = 0;
-    int reserved_slot = -1;
-    if (broadcast) id = mesh_manager_broadcast_id(&s_message_manager);
-    else {reserved_slot = mesh_manager_reserve(&s_message_manager, s_node_id, destination, encoded_payload, encoded_length, &id);if(reserved_slot>=0)s_message_manager.pending[reserved_slot].local_handle=local_handle;}
-    if (!id || (!broadcast && reserved_slot < 0)) {
+    if (strcmp(s_node_id, "NODE_UNSET") == 0 || s_self_node == 0) { xSemaphoreGive(s_manager_mutex); return false; }
+    uint64_t seq = take_counter(&s_seq_block, "seq_next");
+    uint64_t nonce = seq ? take_counter(&s_nonce_block, "nonce_next") : 0;
+    if (!seq || !nonce) {
         xSemaphoreGive(s_manager_mutex);
-        if(error&&reserved_slot==-2)*error=MESH_WEB_SEND_PENDING_FULL;
-        printf(reserved_slot == -2 ? "[TX] Send rejected: pending table full\n" : "[TX] Send rejected: message ID allocation failed\n");
+        printf("[TX] Send rejected: counter block exhausted\n");
         return false;
     }
-    mesh_packet_t packet = {.type=MESH_TYPE_DATA, .message_id=id, .payload_length=(uint8_t)encoded_length};
-    snprintf(packet.source, sizeof(packet.source), "%s", s_node_id);
-    snprintf(packet.destination, sizeof(packet.destination), "%s", destination);
-    memcpy(packet.payload, encoded_payload, encoded_length);
-    if (broadcast) {
-        /* Broadcast IDs are also assigned by the manager, but do not occupy its pending table. */
+    int reserved_slot = -1;
+    if (!broadcast) {
+        uint32_t allocated = 0;
+        reserved_slot = mesh_manager_reserve(&s_message_manager, s_node_id, destination, encoded, encoded_length, &allocated);
+        if (reserved_slot < 0) {
+            xSemaphoreGive(s_manager_mutex);
+            if(error&&reserved_slot==-2)*error=MESH_WEB_SEND_PENDING_FULL;
+            printf(reserved_slot == -2 ? "[TX] Send rejected: pending table full\n" : "[TX] Send rejected: bad destination\n");
+            return false;
+        }
+        /* The v3 sequence is the message identity; the ACK names it directly. */
+        mesh_pending_entry_t *entry = &s_message_manager.pending[reserved_slot];
+        entry->origin_seq = seq;
+        entry->message_id = (uint32_t)seq;
+        entry->local_handle = local_handle;
     }
-    tx_item_t item = {.message_id=id, .local_handle=local_handle, .type=MESH_TYPE_DATA, .awaiting_ack=!broadcast}; size_t encoded = 0;
-    bool ok = mesh_packet_serialize(&packet, item.bytes, sizeof(item.bytes), &encoded);
-    item.length = (uint16_t)encoded;
-    bool status_bound=true;
-    if (ok && local_handle) {status_bound=mesh_web_bind_outbound(local_handle,id,broadcast);ok=status_bound;}
-    bool serialized=ok;
+    mesh_v3_frame_t frame = { .type = MESH_TYPE_DATA, .flags = broadcast ? MESH_V3_FLAG_BROADCAST : 0,
+        .destination_node = broadcast ? 0 : (uint16_t)node_number(destination),
+        .origin_node = s_self_node, .origin_seq = seq,
+        .origin_hop_limit = MESH_V3_MAX_HOP_LIMIT, .remaining_hops = MESH_V3_MAX_HOP_LIMIT,
+        .tx_node = s_self_node, .nonce_prefix = s_nonce_prefix, .nonce_counter = nonce,
+        .payload_length = (uint8_t)encoded_length };
+    memcpy(frame.payload, encoded, encoded_length);
+    tx_item_t item = { .message_id = (uint32_t)seq, .local_handle = local_handle,
+        .type = MESH_TYPE_DATA, .awaiting_ack = !broadcast };
+    size_t encoded_size = 0;
+    bool ok = mesh_node_seal(&s_key, &frame, item.bytes, sizeof(item.bytes), &encoded_size);
+    item.length = (uint16_t)encoded_size;
+    bool status_bound = true;
+    if (ok && local_handle) { status_bound = mesh_web_bind_outbound(local_handle, (uint32_t)seq, broadcast); ok = status_bound; }
+    bool serialized = ok;
     if (ok) ok = xQueueSend(s_data_queue, &item, 0) == pdTRUE;
     if(!ok&&error&&serialized&&status_bound)*error=MESH_WEB_SEND_QUEUE_FULL;
     if (reserved_slot >= 0) {
@@ -162,9 +269,9 @@ static bool mesh_send(const char *destination, const uint8_t *payload, size_t le
         else mesh_manager_release(&s_message_manager, (size_t)reserved_slot);
     }
     xSemaphoreGive(s_manager_mutex);
-    if (ok && sent_id) *sent_id=id;
+    if (ok && sent_id) *sent_id = (uint32_t)seq;
     if(ok&&error)*error=MESH_WEB_SEND_NONE;
-    if (ok) printf("[TX] Queued DATA to %s, message ID %u\n", destination, (unsigned)id);
+    if (ok) printf("[TX] Queued DATA to %s, seq %u\n", destination, (unsigned)(uint32_t)seq);
     else printf("[TX] Send rejected: DATA queue full or packet invalid\n");
     return ok;
 }
@@ -183,84 +290,108 @@ static void mesh_on_tx_failed(uint32_t id)
     xSemaphoreGive(s_manager_mutex);
 }
 
-static void duplicate_add(const char *source, uint32_t id)
+static bool queue_ack(uint16_t origin_node, uint64_t origin_seq)
 {
-    mesh_duplicate_add(&s_duplicates, source, id);
-}
-
-static bool queue_ack(const char *source, const char *local_id, uint32_t id)
-{
-    mesh_packet_t packet = {.type=MESH_TYPE_ACK, .message_id=id};
-    snprintf(packet.source, sizeof(packet.source), "%s", local_id);
-    snprintf(packet.destination, sizeof(packet.destination), "%s", source);
-    tx_item_t item = {.message_id=id, .type=MESH_TYPE_ACK}; size_t n=0;
-    if (!mesh_packet_serialize(&packet, item.bytes, sizeof(item.bytes), &n)) return false;
-    item.length = (uint16_t)n;
+    uint64_t seq = take_counter(&s_seq_block, "seq_next");
+    uint64_t nonce = seq ? take_counter(&s_nonce_block, "nonce_next") : 0;
+    if (!seq || !nonce) return false;
+    mesh_v3_frame_t frame = { .type = MESH_TYPE_ACK, .destination_node = origin_node,
+        .origin_node = s_self_node, .origin_seq = seq,
+        .origin_hop_limit = MESH_V3_MAX_HOP_LIMIT, .remaining_hops = MESH_V3_MAX_HOP_LIMIT,
+        .tx_node = s_self_node, .nonce_prefix = s_nonce_prefix, .nonce_counter = nonce,
+        .payload_length = MESH_V3_ACK_PAYLOAD_SIZE };
+    if (!mesh_v3_ack_encode(origin_node, origin_seq, frame.payload)) return false;
+    tx_item_t item = { .message_id = (uint32_t)seq, .type = MESH_TYPE_ACK };
+    size_t length = 0;
+    if (!mesh_node_seal(&s_key, &frame, item.bytes, sizeof(item.bytes), &length)) return false;
+    item.length = (uint16_t)length;
     if (xQueueSend(s_ack_queue, &item, 0) != pdTRUE) { ++s_ack_queue_overflows; printf("[ACK] Queue full; ACK dropped (%u total)\n", (unsigned)s_ack_queue_overflows); return false; }
-    printf("[ACK] Queued for %s\n", source); return true;
+    printf("[ACK] Queued for %u\n", (unsigned)origin_node);
+    return true;
 }
 
-static void mesh_on_ack(const mesh_packet_t *packet, const char *local_id)
+static void mesh_on_ack(uint32_t origin_seq_low, uint16_t from)
 {
+    char from_id[6]; node_string(from, from_id);
     xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
-    uint32_t local_handle=0;bool matched = mesh_manager_ack(&s_message_manager, local_id, packet,&local_handle);
+    uint32_t local_handle = 0;
+    bool matched = mesh_manager_acknowledge(&s_message_manager, origin_seq_low, from_id, &local_handle);
     xSemaphoreGive(s_manager_mutex);
-    if (matched) { if(local_handle)mesh_web_delivered(local_handle); printf("[ACK] Received from %s; message ID %u; delivery confirmed\n", packet->source, (unsigned)packet->message_id); }
+    if (matched) {
+        if (local_handle) mesh_web_delivered(local_handle);
+        printf("[ACK] Received from %u; seq %u; delivery confirmed\n", (unsigned)from, (unsigned)origin_seq_low);
+    }
+}
+
+static bool enqueue_relay(mesh_v3_frame_t *frame, uint32_t delay_ms)
+{
+    uint64_t nonce = take_counter(&s_nonce_block, "nonce_next");
+    if (!nonce || !mesh_relay_forward(frame, s_self_node)) return false;
+    frame->nonce_prefix = s_nonce_prefix;
+    frame->nonce_counter = nonce;
+    tx_item_t item = { .type = frame->type,
+        .due_ms = (uint64_t)(esp_timer_get_time() / 1000) + delay_ms };
+    size_t length = 0;
+    if (!mesh_node_seal(&s_key, frame, item.bytes, sizeof(item.bytes), &length)) return false;
+    item.length = (uint16_t)length;
+    if (xQueueSend(s_relay_queue, &item, 0) != pdTRUE) { ++s_relay_drops; return false; }
+    return true;
 }
 
 /* ============================================================
  * RECEIVED MESSAGE HANDLING
  * ============================================================ */
 
-static void handle_received_packet(
-    const uint8_t *packet,
-    size_t length,
-    int rssi_dbm
-)
+static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_dbm)
 {
-    static uint32_t malformed_count;
-    mesh_packet_t parsed;
-    char local_id[MESH_NODE_ID_LEN + 1];
-    mesh_parse_result_t parse_result=mesh_packet_parse(packet, length, &parsed);
-    if (parse_result != MESH_PARSE_OK) {
-        static uint32_t old_version_count;
-        if(parse_result==MESH_PARSE_VERSION && length>0 && packet[0]==1){
-            if((old_version_count++ & 63U)==0)printf("[RX] Version-1 packet rejected; both nodes must use protocol v2 (%u observed)\n",(unsigned)old_version_count);
+    static uint32_t malformed_count, unauthenticated_count, replay_count, duplicate_count, accepted_count;
+    if (length == 0 || length > MESH_V3_MAX_FRAME) return;
+    uint8_t work[MESH_V3_MAX_FRAME];
+    memcpy(work, bytes, length);
+    mesh_v3_frame_t frame;
+    mesh_node_result_t result = mesh_node_receive(&s_node, work, length,
+        (uint32_t)(esp_timer_get_time() / 1000), &frame);
+    switch (result.status) {
+        case MESH_NODE_MALFORMED:
+            if ((malformed_count++ & 63U) == 0) printf("[RX] Malformed frame ignored (%u observed)\n", (unsigned)malformed_count);
             return;
-        }
-        if ((malformed_count++ & 63U) == 0) printf("[RX] Malformed packet ignored (%u observed)\n", (unsigned)malformed_count);
-        return;
+        case MESH_NODE_IGNORED: return;
+        case MESH_NODE_UNAUTHENTICATED:
+            if ((unauthenticated_count++ & 63U) == 0) printf("[RX] Frame failed authentication (%u observed)\n", (unsigned)unauthenticated_count);
+            return;
+        case MESH_NODE_REPLAY:
+            if ((replay_count++ & 63U) == 0) printf("[RX] Replayed nonce ignored (%u observed)\n", (unsigned)replay_count);
+            return;
+        default: break;
     }
-    copy_node_id(local_id);
-    if (mesh_node_id_equal(parsed.source, local_id)) return;
-    if (parsed.type == MESH_TYPE_ACK) {
-        if (mesh_node_id_equal(parsed.destination, local_id)) mesh_on_ack(&parsed, local_id);
-        return;
-    }
-    bool broadcast = mesh_node_id_is_broadcast(parsed.destination);
-    if (!broadcast && !mesh_node_id_equal(parsed.destination, local_id)) return;
-    mesh_duplicate_decision_t decision = mesh_duplicate_decide(&s_duplicates, parsed.source, parsed.message_id, broadcast);
-    static uint32_t accepted_count;
-    static uint32_t duplicate_count;
-    if (decision.deliver) {
-        mesh_data_view_t message;
-        if (!mesh_data_payload_decode(parsed.payload, parsed.payload_length, &message)) return;
-        char received_name[MESH_MAX_NAME_BYTES+1],received_text[MESH_MAX_PAYLOAD];
-        memcpy(received_name,message.name,message.name_length);received_name[message.name_length]=0;
-        memcpy(received_text,message.text,message.text_length);received_text[message.text_length]=0;
-        mesh_web_incoming(parsed.source,parsed.destination,received_name,received_text);
-        duplicate_add(parsed.source, parsed.message_id);
-        /* Contents stay out of the log; one bounded line per 64 accepted. */
-        if (((++accepted_count) & 63U) == 1U) {
-            printf("[RX] %u messages accepted; last from %s, RSSI %d dBm\n",
-                   (unsigned)accepted_count, parsed.source, rssi_dbm);
-        }
-    } else if (decision.acknowledge) {
-        if (((++duplicate_count) & 63U) == 1U) {
-            printf("[RX] %u duplicate DATA ignored (ACK re-sent)\n", (unsigned)duplicate_count);
+    if (result.status == MESH_NODE_DUPLICATE && (duplicate_count++ & 63U) == 0)
+        printf("[RX] %u duplicate frames ignored\n", (unsigned)duplicate_count);
+
+    if (result.deliver) {
+        if (frame.type == MESH_TYPE_ACK) {
+            uint16_t origin_node = 0; uint64_t origin_seq = 0;
+            if (mesh_v3_ack_decode(frame.payload, frame.payload_length, &origin_node, &origin_seq) &&
+                origin_node == s_self_node)
+                mesh_on_ack((uint32_t)origin_seq, frame.origin_node);
+        } else {
+            mesh_data_view_t message;
+            if (mesh_v3_payload_decode(frame.payload, frame.payload_length, &message)) {
+                char source[6], destination[6];
+                char name[MESH_V3_MAX_NAME_BYTES + 1], text[MESH_V3_MAX_TEXT_BYTES + 1];
+                node_string(frame.origin_node, source);
+                if (frame.destination_node) node_string(frame.destination_node, destination);
+                else snprintf(destination, sizeof(destination), "%s", MESH_BROADCAST_ID);
+                memcpy(name, message.name, message.name_length); name[message.name_length] = 0;
+                memcpy(text, message.text, message.text_length); text[message.text_length] = 0;
+                mesh_web_incoming(source, destination, name, text);
+                if (((++accepted_count) & 63U) == 1U)
+                    printf("[RX] %u messages accepted; last from %u, RSSI %d dBm\n",
+                           (unsigned)accepted_count, (unsigned)frame.origin_node, rssi_dbm);
+            }
         }
     }
-    if (decision.acknowledge) queue_ack(parsed.source, local_id, parsed.message_id);
+    if (result.acknowledge) queue_ack(frame.origin_node, frame.origin_seq);
+    if (result.relay) enqueue_relay(&frame, result.delay_ms);
 }
 
 /* ============================================================
@@ -514,16 +645,26 @@ static void mesh_expire_pending(void)
             continue;
         }
 
-        mesh_packet_t packet = {
+        uint64_t nonce = take_counter(&s_nonce_block, "nonce_next");
+        if (!nonce) {
+            mesh_manager_defer(&s_message_manager, expired[i].slot, now_ms);
+            continue;
+        }
+        mesh_v3_frame_t frame = {
             .type = MESH_TYPE_DATA,
-            .message_id = expired[i].message_id,
+            .destination_node = (uint16_t)node_number(expired[i].destination),
+            .origin_node = s_self_node,
+            .origin_seq = expired[i].origin_seq,
+            .origin_hop_limit = MESH_V3_MAX_HOP_LIMIT,
+            .remaining_hops = MESH_V3_MAX_HOP_LIMIT,
+            .tx_node = s_self_node,
+            .nonce_prefix = s_nonce_prefix,
+            .nonce_counter = nonce,
             .payload_length = expired[i].payload_length
         };
-        snprintf(packet.source, sizeof(packet.source), "%s", expired[i].source);
-        snprintf(packet.destination, sizeof(packet.destination), "%s", expired[i].destination);
-        memcpy(packet.payload, expired[i].payload, expired[i].payload_length);
+        memcpy(frame.payload, expired[i].payload, expired[i].payload_length);
 
-        /* Same message ID and local handle: the retry must not create a new
+        /* Same sequence and local handle: the retry must not create a new
          * history record, so the web layer is not asked to reserve again. */
         tx_item_t item = {
             .message_id = expired[i].message_id,
@@ -533,7 +674,7 @@ static void mesh_expire_pending(void)
         };
 
         size_t length = 0;
-        if (!mesh_packet_serialize(&packet, item.bytes, sizeof(item.bytes), &length)) {
+        if (!mesh_node_seal(&s_key, &frame, item.bytes, sizeof(item.bytes), &length)) {
             printf("[TX] Retry rebuild failed for message ID %u\n", (unsigned)expired[i].message_id);
             mesh_manager_defer(&s_message_manager, expired[i].slot, now_ms);
             continue;
@@ -609,10 +750,17 @@ static void radio_task(void *arg)
         /* RX handling always precedes nonblocking queue scheduling. */
         uint8_t frame[MESH_MAX_PACKET_SIZE]; size_t frame_length = 0; int rssi_dbm = 0;
         if (mesh_radio()->poll(frame, sizeof frame, &frame_length, &rssi_dbm))
-            handle_received_packet(frame, frame_length, rssi_dbm);
+            handle_received_frame(frame, frame_length, rssi_dbm);
 
         /* Turn expired ACK deadlines into a retry or a released slot. */
         mesh_expire_pending();
+
+        tx_item_t relay_item;
+        if (xQueuePeek(s_relay_queue, &relay_item, 0) == pdTRUE &&
+            relay_item.due_ms <= (uint64_t)(esp_timer_get_time() / 1000) &&
+            xQueueReceive(s_relay_queue, &relay_item, 0) == pdTRUE) {
+            if (!mesh_radio()->send(relay_item.bytes, relay_item.length)) ++s_relay_drops;
+        }
 
         tx_item_t item;
         bool have_data = xQueuePeek(s_data_queue, &item, 0) == pdTRUE;
@@ -673,10 +821,13 @@ void app_main(void)
 
     s_data_queue = xQueueCreate(DATA_QUEUE_DEPTH, sizeof(tx_item_t));
     s_ack_queue = xQueueCreate(ACK_QUEUE_DEPTH, sizeof(tx_item_t));
+    s_relay_queue = xQueueCreate(RELAY_QUEUE_DEPTH, sizeof(tx_item_t));
+    s_counter_mutex = xSemaphoreCreateMutex();
     s_radio_init_done = xSemaphoreCreateBinary();
     s_manager_mutex = xSemaphoreCreateMutex();
     mesh_manager_init(&s_message_manager, esp_random());
-    if (!s_data_queue || !s_ack_queue || !s_radio_init_done || !s_manager_mutex) {
+    if (!s_data_queue || !s_ack_queue || !s_relay_queue || !s_radio_init_done ||
+        !s_manager_mutex || !s_counter_mutex) {
         printf("[FATAL] Could not create message queues or manager mutex.\n");
         return;
     }
@@ -689,6 +840,14 @@ void app_main(void)
         printf("[SETUP] Radio remains disabled. Join Project Meshroom - Setup and open http://192.168.4.1\n");
         return;
     }
+    s_self_node=node_number(s_node_id);
+    keys_load();
+    size_t dedup_capacity=MESH_DEDUP_LIMIT;
+    s_dedup_entries=heap_caps_malloc(dedup_capacity*sizeof(mesh_dedup_entry_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!s_dedup_entries){dedup_capacity=1024;s_dedup_entries=heap_caps_malloc(dedup_capacity*sizeof(mesh_dedup_entry_t),MALLOC_CAP_8BIT);}
+    if(!s_dedup_entries){printf("[FATAL] Could not allocate the duplicate cache.\n");return;}
+    mesh_node_init(&s_node,s_self_node,&s_key,s_dedup_entries,dedup_capacity);
+    printf("[READY] Node %u, duplicate cache %u entries\n",(unsigned)s_self_node,(unsigned)dedup_capacity);
     esp_err_t storage_result=mesh_storage_init(mesh_web_boot_id());
     if(storage_result!=ESP_OK)printf("[WARN] Persistent storage unavailable: %s; LoRa messaging remains enabled.\n",esp_err_to_name(storage_result));
     mesh_web_set_sender(mesh_send);

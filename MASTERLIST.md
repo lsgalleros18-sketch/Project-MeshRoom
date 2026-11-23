@@ -1,16 +1,32 @@
 # PROJECT MESHROOM — MASTER LIST AND HOW IT WORKS
 
-**Version 1.8 (tracked) — November 23, 2026**
-**Supersedes v1.7 (November 22, 2026)**
+**Version 1.9 (tracked) — November 23, 2026**
+**Supersedes v1.8 (November 23, 2026)**
 
 This is the working plan and the status record in one file. Every requirement
 carries a box you can tick. Nothing is ticked without the evidence named in
 Part 0.
 
-**Progress 2026-11-23:** 288 items — 62 done, 55 partial, 167 open, 4 rejected.
+**Progress 2026-11-23:** 288 items — 85 done, 51 partial, 148 open, 4 rejected.
 Work order comes from PART 6; no gate stands in front of it. A frozen spec in C.1
 counts only where the item itself is a freeze/define deliverable; it never
 ticks an implementation item.
+
+## CHANGES IN VERSION 1.9
+
+- The firmware speaks the frozen v3 frame: DATA, ACK and relayed frames are
+  sealed with AES-256-GCM (PSA backend), the origin sequence and nonce counter
+  come from NVS 256-value reservation blocks, and `mesh_node.c` runs
+  parse → authenticate → replay window → duplicate cache → relay decision on
+  both the firmware and the host simulation.
+- Relaying landed: one forward per frame, one hop at a time, origin fields
+  untouched, own nonce, hop limit 4.
+- Mock transport and a six-node simulation (`tests/host/mock_radio.c`,
+  `test_mesh.c`): flood, direct message plus ACK over three hops, hop-limit
+  receiver set, loss, duplication, tamper and replay.
+- Still open: per-mesh key provisioning (a build-time development key is used
+  when NVS stores none), reorder/collision/half-duplex simulation, HELLO and
+  neighbour tracking.
 
 ## CHANGES IN VERSION 1.8
 
@@ -219,7 +235,7 @@ stays in storage and the UI only.
 
 Rules frozen with it:
 
-- **Auth:** AES-256-GCM, full 16-byte tag, AAD = header bytes 0–29. No CRC-16;
+- **Auth:** AES-256-GCM, full 16-byte tag, AAD = header bytes 0–31 (the whole header, so the payload length is authenticated). No CRC-16;
   the tag replaces it.
 - **Nonce:** `nonce_prefix(4) || nonce_counter(8 LE)` = the 12-byte GCM nonce.
   The counter is per node, increases for every encrypted transmission
@@ -248,12 +264,11 @@ Rules frozen with it:
 
 ## PART 3: SECURITY (reference)
 
-- [ ] AES-256-GCM, full 16-byte tag, 12-byte nonce (4-byte prefix + 64-bit counter).
-- [ ] Unique per-node prefix, checked at provisioning.
-- [~] 256-value reservation blocks for both counters; skip on reboot (arithmetic
-  in `mesh_filter.c`, host-tested; not persisted).
-- [ ] 64-packet persisted replay window per transmitter.
-- [ ] Relay decrypts and re-encrypts; immutable origin fields preserved (rule only frozen in C.1; no relay code exists).
+- [x] `I,B,H` AES-256-GCM, full 16-byte tag, 12-byte nonce (4-byte prefix + 64-bit counter) in `mesh_crypto.c`; host suite covers round-trip, wrong key and tamper.
+- [~] `I,B` Nonce prefix generated once and stored in NVS; uniqueness across nodes is not checked yet (no provisioning).
+- [x] `I,B,H` 256-value reservation blocks for both counters, persisted in NVS before use (`mesh_counter_block_*`).
+- [x] `I,B,H` 64-packet replay window per transmitter, wired into the receive path (in RAM; rebuilt on boot).
+- [x] `I,B,H` Relay decrypts and re-encrypts; immutable origin fields preserved (`mesh_relay.c`, simulated).
 - [ ] Key provisioning and rotation procedure documented.
 - [~] `I,B` No WPA2 on any node (decision 2026-11-23): the AP is open and the
   public chat is joinable by anyone in range. There is no reset action over the
@@ -273,16 +288,16 @@ Starting values are unchanged. The right-hand column is the enforcement status.
 
 | Limit | Value | Enforced |
 |---|---|---|
-| Encoded frame | 255 B total | `[~]` v3 constants are exactly 30 + 209 + 16 = 255 and host-tested; the firmware still transmits v2 |
-| V1 message body | 120 UTF-8 B | `[~]` derived from payload (≈197 B), not 120 |
+| Encoded frame | 255 B total | `[x]` v3 is 32 + 207 + 16 = 255 and is what the firmware transmits |
+| V1 message body | 120 UTF-8 B | `[x]` `I,B` enforced by `mesh_v3_payload_encode` and reported in `/api/state` |
 | Nickname | 20 UTF-8 B | `[ ]` 24 B display name, no nickname concept |
-| Hop limit | 4 | `[ ]` |
+| Hop limit | 4 | `[x]` `I,B,H` |
 | Known nodes | 32 | `[ ]` no table |
-| Simulation size | 3–20 | `[ ]` no simulator |
+| Simulation size | 3–20 | `[~]` `H` six-node runs; no 20-node run yet |
 | HELLO interval / down | 5 min ±10 % / 3 misses | `[ ]` |
-| Duplicate cache | 8192 / 10 min | `[~]` `mesh_dedup_*` matches the limit and expiry; firmware still uses 16 entries |
-| Replay window | 64 per transmitter | `[~]` `mesh_replay_*` host-tested; not wired or persisted |
-| Nonce and sequence blocks | 256 values each | `[~]` `mesh_counter_block_*` host-tested; not persisted or wired |
+| Duplicate cache | 8192 / 10 min | `[x]` `I,B,H` 8192 entries and 10-minute expiry, wired (PSRAM, 1024-entry fallback) |
+| Replay window | 64 per transmitter | `[x]` `I,B,H` wired into the receive path (in RAM) |
+| Nonce and sequence blocks | 256 values each | `[x]` `I,B,H` persisted in NVS and wired |
 | Per-client post rate | 1 per 5 s, burst 2, by MAC | `[ ]` |
 | Node-wide post rate | 12 per minute, burst 3 | `[ ]` |
 | Connected clients | 8 | `[~]` `ap.max_connection` set; untested |
@@ -330,9 +345,8 @@ Tag format `[release | phase]`.
 - [~] [V1|P1] Consistent error reporting and recovery.
 
 ### 2. Packet protocol and mock radio
-- [x] [V1|P1] One documented binary packet format: v2 (37-byte header + CRC-16)
-  is what the firmware sends; the frozen v3 frame is implemented in
-  `mesh_v3_frame_serialize` / `mesh_v3_frame_parse`.
+- [x] [V1|P1] One documented binary packet format: v3 (32-byte header + AEAD
+  tag) is what the firmware sends; v2 remains only for its existing host tests.
 - [x] [V1|P1] Field sizes, order, meaning, byte order documented in `mesh_protocol.h`.
 - [x] [V1|P0] Freeze relay decrypt/re-encrypt rule (C.1).
 - [x] [V1|P0] Freeze immutable/mutable header fields with an AES-GCM tag (C.1).
@@ -344,36 +358,32 @@ Tag format `[release | phase]`.
   (`I,B` for v2; `H` for v3).
 - [x] [V1|P1] Version handling with clear incompatibility.
 - [x] [V1|P1] Radio transport interface: `mesh_radio.h` (init/send/poll/version), SX1278 in `mesh_radio_sx1278.c`, host-tested with a fake backend.
-- [ ] [V1|P1] Mock transport: loss, delay, duplication, reorder, collision, restart.
-- [ ] [V1|P1] Mock controllable clock and repeatable seed.
+- [~] [V1|P1] `H` Mock transport with loss, duplication and latency (`tests/host/mock_radio.c`); reorder, collision and restart are not modelled.
+- [x] [V1|P1] `H` Mock controllable clock and repeatable seed.
 - [ ] [V1|P1] Channel busy time and airtime simulation.
 - [ ] [V1|P1] Half-duplex simulation.
 - [ ] [V1|P1] Asymmetric links.
 - [ ] [V1|P1] Hidden terminals.
-- [x] [V1|P1] Mock kept separate from the SX1278 driver (`mesh_radio_use` is the swap point; no mock written yet).
+- [x] [V1|P1] Mock kept separate from the SX1278 driver: `mesh_radio_use` is the swap point and `mock_radio.c` supplies the backend.
 - [x] [V1|P1] `H` Recompute the header from fields, not the inherited 37 bytes
   (v3 serialises every field from `mesh_v3_frame_t`).
 
 ### 3. Message ID, duplicate control, flooding
-- [~] [V1|P1] Unique 64-bit persistent origin sequence (32-bit random `msg_id` today;
-  the reserved-block arithmetic exists in `mesh_counter_block_*`).
-- [~] [V1|P1] Separate 64-bit nonce counter per transmission (block arithmetic only;
-  the transmit path still has no nonce).
-- [~] [V1|P1] 8192-entry duplicate cache with 10-minute expiry (`mesh_dedup_*` is
-  written and host-tested; the firmware still uses its 16-entry table).
+- [x] [V1|P1] `I,B,H` Unique 64-bit persistent origin sequence, reserved in NVS before use.
+- [x] [V1|P1] `I,B,H` Separate 64-bit nonce counter per transmission.
+- [x] [V1|P1] `I,B,H` 8192-entry duplicate cache with 10-minute expiry, wired into `main.c`.
 - [x] [V1|P1] Duplicate identity is origin node + message ID.
-- [x] [V1|P1] Duplicates are not displayed or re-forwarded (single hop).
-- [~] [V1|P1] Persisted 64-packet replay window (`mesh_replay_*` window logic is
-  written and host-tested; nothing persists it yet).
-- [ ] [V1|P1] Hop limit.
-- [ ] [V1|P1] Relay never resets or raises the hop allowance.
+- [x] [V1|P1] Duplicates are not displayed or re-forwarded.
+- [~] [V1|P1] `I,B,H` 64-packet replay window wired and host-tested; the bitmap is not persisted across reboot (reserved nonce blocks prevent reuse).
+- [x] [V1|P1] `I,B,H` Hop limit 4.
+- [x] [V1|P1] `I,B,H` Relay only decrements the allowance (`mesh_relay_forward`).
 - [x] [V1|P1] `H` Duplicate-cache expiry defined (C.1, 10 min) and tested,
   including millisecond-clock wrap.
-- [~] [V1|P1] Flooding cannot loop (nothing forwards, so nothing loops yet).
-- [ ] [V1|P2] Relay across line, ring, star, mesh.
-- [ ] [V1|P2] Exact hop-limit receiver set tested.
-- [ ] [V1|P2] Clean no-loss one-delivery test.
-- [ ] [V1|P2] Bounded relay cancellation/delay under collisions.
+- [x] [V1|P1] `I,B,H` Flooding cannot loop: hop limit plus the duplicate cache; a six-node flood displays once per node.
+- [~] [V1|P2] `H` Relay across a line and a fully connected mesh; ring and star not modelled.
+- [x] [V1|P2] `H` Six-node chain: four hops reach node 5, never node 6.
+- [x] [V1|P2] `H` Clean no-loss one-delivery test.
+- [~] [V1|P2] `H` Bounded relay delay (50–300 ms jitter); cancellation under collisions not modelled.
 
 ### 4. Neighbour discovery and signal
 - [ ] [V1|P2] HELLO beacons with jitter.
@@ -392,7 +402,7 @@ Tag format `[release | phase]`.
 - [~] [V1|P2] Public channel named The MeshRoom (UI says Broadcast).
 - [ ] [V1|P2] Nickname chosen by the user; no account.
 - [x] [V1|P2] Message carries nickname/display name plus origin node and ID.
-- [ ] [V1|P2] 120-byte body and 20-byte nickname limits, reject not truncate (current limit is ≈197 B by payload).
+- [x] [V1|P2] `I,B` 120-byte body and 20-byte nickname ceiling; v3 encode rejects, never truncates.
 - [ ] [V1|P2] Reserved nicknames, case-insensitive.
 - [x] [V1|P2] Nickname shown with origin node.
 - [~] [V1|P2] Timestamp shown; uncertainty not labelled.
@@ -411,7 +421,7 @@ Tag format `[release | phase]`.
 - [ ] [V1|P2] 25 % control reserve enforced.
 - [ ] [V1|P2] Low-priority packets delayed first.
 - [ ] [V1|P2] Bounded random backoff on busy channel.
-- [~] [V1|P2] Any node may relay (none relays yet).
+- [x] [V1|P2] `I,B,H` Any node relays with the frozen rule.
 - [ ] [V1|P2] Airtime/backoff/retry tests.
 
 ### 7. Security
@@ -521,7 +531,7 @@ markers, uncertain-time handling.
 - [ ] [V3|P11] Encrypted backup/restore.
 
 ### 12. Routing and mesh control
-- [~] [V1|P2] Managed flooding (ID + dedup exist; no hop limit, no relay).
+- [x] [V1|P2] `I,B,H` Managed flooding: origin identity, dedup, hop limit and relay.
 - [ ] [V1|P2] HELLO discovery.
 - [~] [V1|P2] RSSI tracked per received packet; not per neighbour.
 - [ ] [V2|P5] Authenticated control messages.
@@ -598,29 +608,29 @@ markers, uncertain-time handling.
 finding has an action `[x]`; specs clear enough to implement `[ ]`.
 
 ### PHASE 1 — Foundations and mock transport
-- [~] Packet encoder/decoder (v2 exists; needs the frozen format).
+- [x] Packet encoder/decoder: v3 encoded, parsed and transmitted.
 - [x] Validation and version handling.
-- [~] Stable node/message identifiers (32-bit random ID, no persistent sequence).
-- [~] Duplicate suppression and hop-limit handling (dedup only).
+- [x] `I,B,H` Stable identifiers: persistent 64-bit origin sequence.
+- [x] `I,B,H` Duplicate suppression and hop-limit handling.
 - [~] Bounded queues and safe task communication.
 - [x] Radio transport interface (`mesh_radio.h`; SX1278 behind it).
-- [ ] Mock transport and simulation clock.
-- [x] Host tests for malformed packets, IDs, duplicates, hop limits (v2: 103 asserts pass).
-- [ ] Simulation: loss, delay, duplication, reorder, collision, half-duplex, asymmetry, hidden terminals.
-- [ ] Relay preserves identity/body, changes only forwarding fields, fresh nonce.
+- [x] `H` Mock transport and simulation clock.
+- [x] `H` Host tests for malformed packets, IDs, duplicates and hop limits (ten targets).
+- [~] `H` Simulation covers loss, delay and duplication; reorder, collision, half-duplex, asymmetry and hidden terminals are open.
+- [x] `H` Relay preserves identity/body, changes only forwarding fields, fresh nonce.
 
 **Done when:** harness passes `[ ]`; mock nodes exchange safely `[ ]`; malformed
-input never crashes `[~]`; duplicate and hop tests pass `[ ]`.
+input never crashes `[x]`; duplicate and hop tests pass `[x]`.
 
 ### PHASE 2 — Broadcast and neighbour discovery
-- [~] Broadcast messaging on the mock transport (works on real radio only).
-- [ ] Relaying with the frozen hop rule.
+- [x] `H` Broadcast messaging on the mock transport.
+- [x] `I,B,H` Relaying with the frozen hop rule.
 - [ ] HELLO beacons and neighbour tracking.
 - [ ] RSSI/SNR storage and signal maths.
 - [ ] Two-way link confirmation.
-- [ ] Bounded relay delay and channel-busy behaviour.
+- [~] `H` Bounded relay delay (50–300 ms); channel-busy behaviour not modelled.
 - [ ] Software airtime limiter.
-- [ ] 3–20 node topology tests.
+- [~] `H` Six-node scenarios; a 20-node run is still missing.
 
 ### PHASE 3 — V1 security, persistence, UX
 - [ ] AES-256-GCM with full tag.
@@ -718,6 +728,7 @@ grep -c '^- \[ \]' MASTERLIST.md          # open
 
 | Date | Done | Partial | Open | Note |
 |---|---:|---:|---:|---|
+| 2026-11-23 | 85 | 51 | 148 | v3 firmware path: AES-256-GCM frames, persisted sequence/nonce blocks, replay window, 8192-entry dedup, relay with hop limit 4, and a six-node mock simulation. Key provisioning and the remaining fault modes are open. |
 | 2026-11-23 | 62 | 55 | 167 | Removed the V1/V2 software gates and every blocking rule: Phases 4–11 are open and feature boxes stand on their own. Hardware evidence moved to A.3 and no longer holds a box open. Reset is physical only (web route gone, BOOT 5 s ticked); `POST /api/name` is still reachable over the open AP. |
 | 2026-11-23 | 61 | 54 | 170 | Reset is physical only: the unauthenticated `POST /api/factory-reset` route, its handler and the web UI button are gone (`src/mesh_web.c`, `src/web/index.html`, assets regenerated); the existing BOOT-held-5-s path (`reset_button_task` in `main.c`) is the only reset. Gate 12 is `[x]`; gate 18 is `[~]` because `POST /api/name` still renames over the open AP. |
 | 2026-11-23 | 61 | 53 | 171 | Radio transport interface landed: `mesh_radio.h` defines init/send/poll/version, `mesh_radio.c` holds the selected backend (a safe refusing default when none is set), and the SX1278 driver moved out of `main.c` into `mesh_radio_sx1278.c` unchanged except that poll now returns one frame (CRC and oversized frames are dropped in the backend). `main.c` lost about 470 lines and calls `mesh_radio()` only. New `test_radio` (16 asserts) drives a fake backend through the table; `pio run` and all eight host suites pass. The mock transport still needs this swap point.

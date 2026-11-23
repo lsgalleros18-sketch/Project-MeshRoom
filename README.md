@@ -75,8 +75,9 @@ make -C tests/host test
 ```
 
 Host tests cover protocol, manager, DNS, storage format, the SD self-test
-helpers, packet acceptance, crypto and the radio transport table. A firmware
-build is not a test pass.
+helpers, packet acceptance, crypto, the radio transport table and a six-node
+network simulation (flood, relay, hop limit, loss, duplication, tamper, replay).
+A firmware build is not a test pass.
 
 On Windows use a MinGW toolchain (`make CC=gcc`). If the build succeeds but the
 test binary is refused with "blocked by your organization's Device Guard
@@ -89,14 +90,13 @@ CI runs the same suite on Linux.
 Carried over from the retired plans, mapped to where the master list handles
 them:
 
-- No relay: delivery is single hop (V1 Phase 2).
-- No packet encryption (V1 Phase 3, AES-256-GCM with per-node nonce prefix).
+- Frames are encrypted with a build-time development key unless a key is stored
+  in NVS; per-mesh key provisioning and rotation are not implemented.
 - The outbox is RAM-only, so an unconfirmed message is lost on reboot
   (V2 Phase 7 defines durable queues).
 - Recovered history is stamped with the current uptime, so its timestamps read
   as boot time; per-node arrival order is preserved.
-- Duplicate cache holds 16 entries; the master list requires 8192 with a
-  10-minute expiry.
 - `spi_device_transmit` has no timeout, so a stuck bus stalls the radio task.
   Transient errors are logged and counted instead of aborting the node.
-- Platform and ESP-IDF versions are not pinned yet (V1 Phase 0).
+- Platform and ESP-IDF versions are pinned in `platformio.ini`; a clean
+  checkout build has not been re-proven since.
