@@ -290,7 +290,7 @@ Starting values are unchanged. The right-hand column is the enforcement status.
 |---|---|---|
 | Encoded frame | 255 B total | `[x]` v3 is 32 + 207 + 16 = 255 and is what the firmware transmits |
 | V1 message body | 120 UTF-8 B | `[x]` `I,B` enforced by `mesh_v3_payload_encode` and reported in `/api/state` |
-| Nickname | 20 UTF-8 B | `[ ]` 24 B display name, no nickname concept |
+| Nickname | 20 UTF-8 B | `[x]` `I,B` display name capped at the v3 20-byte limit (longer stored names are shortened at boot) |
 | Hop limit | 4 | `[x]` `I,B,H` |
 | Known nodes | 32 | `[ ]` no table |
 | Simulation size | 3–20 | `[~]` `H` six-node runs; no 20-node run yet |

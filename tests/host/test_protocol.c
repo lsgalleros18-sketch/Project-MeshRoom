@@ -50,6 +50,20 @@ int main(void) {
     assert(mesh_v3_payload_encode("A", v3_text120, v3p, sizeof(v3p), &v3plen) && v3plen == 123);
     assert(!mesh_v3_payload_encode("A", v3_text121, v3p, sizeof(v3p), &v3plen));
     assert(!mesh_v3_payload_encode("bad\nname", "hi", v3p, sizeof(v3p), &v3plen));
+    /* The display-name limit is the v3 limit, so a stored name can always be
+     * sent and /api/state never reports zero deliverable bytes for it. */
+    assert(mesh_v3_max_message_bytes(MESH_V3_MAX_NAME_BYTES) == MESH_V3_MAX_TEXT_BYTES);
+    assert(mesh_v3_max_message_bytes(MESH_V3_MAX_NAME_BYTES + 1) == 0);
+    assert(mesh_v3_max_message_bytes(0) == 0);
+    assert(mesh_v3_payload_encode(v3_name20, v3_text120, v3p, sizeof(v3p), &v3plen) && v3plen == 142);
+    assert(mesh_utf8_prefix_bytes(v3_name20, MESH_V3_MAX_NAME_BYTES) == 20);
+    assert(mesh_utf8_prefix_bytes(v3_name21, MESH_V3_MAX_NAME_BYTES) == 20);
+    assert(mesh_utf8_prefix_bytes("short", MESH_V3_MAX_NAME_BYTES) == 5);
+    /* Never split a multi-byte character: 19 bytes plus a 2-byte character
+     * cannot be cut at 20, so the prefix stops at 19. */
+    char v3_wide[22]; memset(v3_wide, 'a', 19); v3_wide[19] = (char)0xC3;
+    v3_wide[20] = (char)0xA9; v3_wide[21] = 0;
+    assert(mesh_utf8_prefix_bytes(v3_wide, MESH_V3_MAX_NAME_BYTES) == 19);
     assert(!mesh_v3_payload_decode(v3p, v3plen - 1, &view));
     uint8_t v3ack[MESH_V3_ACK_PAYLOAD_SIZE]; uint16_t v3ack_node = 0; uint64_t v3ack_seq = 0;
     assert(mesh_v3_ack_encode(321, 0x0102030405060708ULL, v3ack));

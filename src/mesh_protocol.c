@@ -42,6 +42,16 @@ bool mesh_utf8_valid(const uint8_t *s, size_t n, bool message)
     return true;
 }
 
+size_t mesh_utf8_prefix_bytes(const char *text, size_t max_bytes)
+{
+    if (!text || !max_bytes) return 0;
+    size_t length = strlen(text);
+    if (length <= max_bytes) return length;
+    size_t cut = max_bytes;
+    while (cut > 0 && (((const uint8_t *)text)[cut] & 0xC0) == 0x80) --cut;
+    return cut;
+}
+
 size_t mesh_max_message_bytes(size_t nn)
 {
     return nn && nn <= MESH_MAX_NAME_BYTES && MESH_MAX_PAYLOAD > 2 + nn ? MESH_MAX_PAYLOAD - 2 - nn : 0;

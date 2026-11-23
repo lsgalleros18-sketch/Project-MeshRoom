@@ -80,11 +80,16 @@ static bool unicode_space(uint32_t cp){return cp==0x20||cp==0xA0||cp==0x1680||(c
 static bool message_has_content(const char *text){size_t n=strlen(text),i=0,w;while(i<n){uint32_t cp=read_utf8_cp((const uint8_t *)text+i,&w);if(!unicode_space(cp)&&cp!='\n'&&cp!='\t'&&cp!='\r')return true;i+=w;}return false;}
 static bool name_valid(const char *name, size_t n)
 {
-    if (!name || n == 0 || n > MESH_MAX_NAME_BYTES || !mesh_utf8_valid((const uint8_t *)name,n,false)) return false;
+    /* The v3 payload carries at most 20 name bytes; validating against the
+     * larger v2 constant let a node accept a name it could never transmit. */
+    if (!name || n == 0 || n > MESH_V3_MAX_NAME_BYTES || !mesh_utf8_valid((const uint8_t *)name,n,false)) return false;
     size_t a=0,b=n,w;while(a<b&&unicode_space(read_utf8_cp((const uint8_t *)name+a,&w)))a+=w;
     while(b>a){size_t start=b-1;while(start>a&&(((uint8_t)name[start]&0xC0)==0x80))--start;uint32_t cp=read_utf8_cp((const uint8_t *)name+start,&w);if(start+w!=b||!unicode_space(cp))break;b=start;}
     return b>a;
 }
+/* Names stored before the 20-byte limit are shortened, not rejected, so an
+ * updated node keeps its identity instead of landing in storage error. */
+static void name_clamp(char *name){size_t n=mesh_utf8_prefix_bytes(name,MESH_V3_MAX_NAME_BYTES);name[n]=0;}
 static void trim_name(char *name){size_t a=0,b=strlen(name),w;while(a<b&&unicode_space(read_utf8_cp((const uint8_t *)name+a,&w)))a+=w;while(b>a){size_t start=b-1;while(start>a&&(((uint8_t)name[start]&0xC0)==0x80))--start;uint32_t cp=read_utf8_cp((const uint8_t *)name+start,&w);if(start+w!=b||!unicode_space(cp))break;b=start;}if(a)memmove(name,name+a,b-a);name[b-a]=0;}
 static void skip_ws(const char **p,const char *end){while(*p<end&&(**p==' '||**p=='\r'||**p=='\n'||**p=='\t'))++*p;}
 static int hex_value(char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;}
@@ -451,7 +456,9 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
         nvs_handle_t h=0; uint8_t complete=0; size_t ni=sizeof(s_node_id),nn=sizeof(s_name);
         e=nvs_open(NVS_NS,NVS_READONLY,&h);
         if(e==ESP_OK){esp_err_t ce=nvs_get_u8(h,"setup_complete",&complete); if(ce==ESP_ERR_NVS_NOT_FOUND)complete=0; else if(ce!=ESP_OK)s_boot_state=MESH_BOOT_STORAGE_ERROR;
-            if(complete==1){if(nvs_get_str(h,"node_id",s_node_id,&ni)!=ESP_OK||nvs_get_str(h,"display_name",s_name,&nn)!=ESP_OK||!mesh_node_id_numeric_valid(s_node_id)||!name_valid(s_name,strlen(s_name)))s_boot_state=MESH_BOOT_STORAGE_ERROR;else s_boot_state=MESH_BOOT_CONFIGURED;}
+            if(complete==1){bool ok=nvs_get_str(h,"node_id",s_node_id,&ni)==ESP_OK&&nvs_get_str(h,"display_name",s_name,&nn)==ESP_OK&&mesh_node_id_numeric_valid(s_node_id);
+                if(ok&&strlen(s_name)>MESH_V3_MAX_NAME_BYTES){name_clamp(s_name);nvs_handle_t w=0;if(nvs_open(NVS_NS,NVS_READWRITE,&w)==ESP_OK){(void)nvs_set_str(w,"display_name",s_name);(void)nvs_commit(w);nvs_close(w);}ESP_LOGW(TAG,"display name shortened to the 20-byte limit");}
+                if(!ok||!name_valid(s_name,strlen(s_name)))s_boot_state=MESH_BOOT_STORAGE_ERROR;else s_boot_state=MESH_BOOT_CONFIGURED;}
             else if(complete==0)s_boot_state=MESH_BOOT_UNCONFIGURED;else s_boot_state=MESH_BOOT_STORAGE_ERROR;
             nvs_close(h);
         } else if(e==ESP_ERR_NVS_NOT_FOUND)s_boot_state=MESH_BOOT_UNCONFIGURED;else s_boot_state=MESH_BOOT_STORAGE_ERROR;

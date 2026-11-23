@@ -58,6 +58,8 @@ bool mesh_node_id_encode(const char *id, uint8_t out[MESH_NODE_ID_LEN]);
 bool mesh_node_id_numeric_valid(const char *id);
 bool mesh_utf8_valid(const uint8_t *text, size_t length, bool allow_message_controls);
 size_t mesh_max_message_bytes(size_t name_length);
+/* Longest prefix that fits max_bytes without splitting a UTF-8 sequence. */
+size_t mesh_utf8_prefix_bytes(const char *text, size_t max_bytes);
 bool mesh_data_payload_encode(const char *name, const char *text, uint8_t *out, size_t capacity, size_t *length);
 bool mesh_data_payload_decode(const uint8_t *payload, size_t length, mesh_data_view_t *out);
 uint16_t mesh_crc16(const uint8_t *data, size_t length);
