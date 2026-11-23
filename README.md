@@ -3,7 +3,7 @@
 Offline LoRa chat mesh. Each node is an ESP32-S3 (N16R8) with an RA-02/SX1278
 radio at 433 MHz; phones join the node's WiFi AP and use the web UI.
 
-The governing plan is `MASTERLIST.md` (v1.7, tracked) — every requirement there
+The governing plan is `MASTERLIST.md` (v1.8, tracked) — every requirement there
 carries a status box.
 
 ## Wiring
@@ -43,8 +43,13 @@ python src/web/build_asset.py
 
 The node starts the `Project Meshroom - Setup` AP at `192.168.4.1`. The setup
 wizard stores Node ID (1-9999) and Display Name in NVS, then reboots. A
-configured node advertises `Project Meshroom - <node id>` with a WPA2-PSK AP
-whose passphrase is generated once and printed to the serial console only.
+configured node advertises `Project Meshroom - <node id>` as an open AP: no
+passphrase, so anyone in range can join and use the chat.
+
+To factory reset, hold BOOT (GPIO0) for 5 seconds: the RGB LED starts its
+red/yellow/green warning at 3 seconds and the node erases NVS and SD history
+on release, then returns to the setup wizard. There is no reset action over
+the network.
 
 If NVS is unreadable the node stays in storage error and the radio stays off;
 it never erases NVS by itself. Recovery from that state needs a deliberate
@@ -54,8 +59,7 @@ full-flash erase and reflash.
 
 `GET /api/state`, `GET /api/messages?since=`, `GET /api/logs`,
 `GET /api/storage/test`, `POST /api/send`, `POST /api/name`,
-`POST /api/setup` (unconfigured only), `POST /api/storage/test`,
-`POST /api/factory-reset`.
+`POST /api/setup` (unconfigured only), `POST /api/storage/test`.
 
 ## Storage
 
@@ -70,8 +74,9 @@ persistence-gap marker; messaging keeps working.
 make -C tests/host test
 ```
 
-Host tests cover protocol, manager, DNS, storage format and the SD self-test
-helpers. A firmware build is not a test pass.
+Host tests cover protocol, manager, DNS, storage format, the SD self-test
+helpers, packet acceptance, crypto and the radio transport table. A firmware
+build is not a test pass.
 
 On Windows use a MinGW toolchain (`make CC=gcc`). If the build succeeds but the
 test binary is refused with "blocked by your organization's Device Guard
