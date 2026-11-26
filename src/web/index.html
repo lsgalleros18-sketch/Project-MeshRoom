@@ -106,7 +106,22 @@
     .info-card { width: 100%; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
     .info-row { display: flex; align-items: center; justify-content: space-between; color: var(--text-secondary); }
     .info-row strong { color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; }
+    .name-input { width: 128px; background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; color: var(--text-primary); font-family: inherit; font-size: 13px; outline: none; }
+    .name-input:focus { border-color: rgba(0, 132, 255, 0.55); }
+    .name-save { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; color: var(--text-primary); font-family: inherit; font-size: 12.5px; cursor: pointer; }
+    .name-save:disabled { opacity: 0.6; cursor: default; }
+    .name-field { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
     @media(max-width:860px){.sidebar{display:none}.mobile-sidebar-open .sidebar{display:flex}.mobile-only{display:block}.desktop-only{display:none}}@media(max-width:600px){body{display:block}}
+
+    .auth-modal { position: fixed; inset: 0; background: rgba(4, 6, 10, 0.72); display: flex; align-items: center; justify-content: center; z-index: 60; padding: 20px; }
+    .auth-modal[hidden] { display: none; }
+    .auth-card { width: min(360px, 100%); background: var(--bg-surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+    .auth-card h2 { font-size: 17px; font-weight: 600; }
+    .auth-note { font-size: 12.5px; color: var(--text-secondary); }
+    .auth-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+    .auth-field input { background: var(--bg-base); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; color: var(--text-primary); font-family: inherit; font-size: 14px; outline: none; }
+    .auth-field input:focus { border-color: rgba(0, 132, 255, 0.5); }
+    .auth-actions { display: flex; gap: 8px; }
   </style>
 </head>
 <body>
@@ -147,7 +162,16 @@
   </div>
   <div class="info-drawer" id="info-drawer" hidden>
     <div class="info-header"><span id="info-title">Node Information</span><button class="close-icon" id="close-drawer" aria-label="Close">×</button></div>
-    <div class="info-body"><div class="info-avatar-lg" id="info-avatar">MN</div><div class="info-card"><div class="info-row"><strong>Node ID:</strong> <span id="info-node-id">—</span></div><div class="info-row"><strong>Display Name:</strong> <span id="info-display-name">—</span></div><div class="info-row"><strong>Radio:</strong> <span id="info-radio">—</span></div><div class="info-row"><strong>Storage:</strong> <span id="info-storage">—</span></div></div></div>
+    <div class="info-body"><div class="info-avatar-lg" id="info-avatar">MN</div><div class="info-card"><div class="info-row"><strong>Node ID:</strong> <span id="info-node-id">—</span></div><div class="info-row"><strong>Display Name:</strong> <span class="name-field"><input id="name-input" class="name-input" aria-label="Display name" /><small id="name-bytes" class="byte-hint">0 bytes</small></span></div><button id="name-save" class="name-save">Save name</button><div class="info-row"><strong>Admin:</strong> <span id="info-auth">not signed in</span> <button id="auth-open" class="name-save">Sign in</button></div><div id="admin-users-panel" hidden><div id="admin-users-list"></div><div class="info-row"><input id="admin-user-pass" type="password" class="name-input" placeholder="New password" aria-label="New password" /><small id="admin-user-note" class="byte-hint"></small></div></div><div class="info-row"><strong>Radio:</strong> <span id="info-radio">—</span></div><div class="info-row"><strong>Storage:</strong> <span id="info-storage">—</span></div></div><div class="info-card"><div class="info-row"><strong>Neighbours:</strong> <span id="info-neighbours">—</span></div><div id="neighbour-list"></div></div></div>
+  </div>
+  <div class="auth-modal" id="auth-modal" hidden>
+    <div class="auth-card">
+      <h2 id="auth-title">Admin sign in</h2>
+      <p class="auth-note" id="auth-note">Chat stays open to everyone. This session is only for admin actions.</p>
+      <label class="auth-field">User<input id="auth-user" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" /></label>
+      <label class="auth-field">Password<input id="auth-pass" type="password" autocomplete="current-password" /></label>
+      <div class="auth-actions"><button id="auth-submit" class="name-save">Sign in</button><button id="auth-cancel" class="settings secondary">Cancel</button></div>
+    </div>
   </div>
   <script>
     const $ = s => document.querySelector(s);
@@ -263,9 +287,116 @@
       return j;
     }
 
+
+    /* SHA-256 and HMAC-SHA256, written out because crypto.subtle is missing on
+     * http:// origins. The firmware derives with the same code path: verifier =
+     * SHA256^n(salt || password), proof = HMAC(verifier, challenge). */
+    const SHA_K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+    function sha256(bytes) {
+      const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64);
+      padded.set(bytes); padded[bytes.length] = 0x80;
+      const view = new DataView(padded.buffer);
+      const bits = bytes.length * 8;
+      view.setUint32(padded.length - 8, Math.floor(bits / 0x100000000));
+      view.setUint32(padded.length - 4, bits >>> 0);
+      let h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+      const w = new Uint32Array(64);
+      for (let off = 0; off < padded.length; off += 64) {
+        for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4);
+        for (let i = 16; i < 64; i++) {
+          const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+          const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+        }
+        let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], q = h[7];
+        for (let i = 0; i < 64; i++) {
+          const t1 = (q + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + SHA_K[i] + w[i]) >>> 0;
+          const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+          q = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+        }
+        h = [h[0] + a, h[1] + b, h[2] + c, h[3] + d, h[4] + e, h[5] + f, h[6] + g, h[7] + q].map(x => x >>> 0);
+      }
+      const out = new Uint8Array(32);
+      const ov = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) ov.setUint32(i * 4, h[i]);
+      return out;
+    }
+
+    function concat(a, b) { const out = new Uint8Array(a.length + b.length); out.set(a); out.set(b, a.length); return out; }
+    function hmacSha256(key, message) {
+      const block = new Uint8Array(64);
+      block.set(key.length > 64 ? sha256(key) : key);
+      const ipad = new Uint8Array(64), opad = new Uint8Array(64);
+      for (let i = 0; i < 64; i++) { ipad[i] = block[i] ^ 0x36; opad[i] = block[i] ^ 0x5c; }
+      return sha256(concat(opad, sha256(concat(ipad, message))));
+    }
+    function kdf(salt, password) {
+      const pw = new TextEncoder().encode(password).slice(0, 64);
+      let v = sha256(concat(salt, pw));
+      for (let i = 1; i < 10000; i++) v = sha256(concat(v, salt));
+      return v;
+    }
+    const toHex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    const fromHex = hex => new Uint8Array(hex.match(/../g).map(h => parseInt(h, 16)));
+
+    let auth = { provisioned: false, signed_in: false, admin: false, user: '' };
+    let authBusy = false;
+
+    function authNote(text) { $('#auth-note').textContent = text; }
+    function openAuth() {
+      $('#auth-title').textContent = auth.provisioned ? 'Admin sign in' : 'Create admin account';
+      $('#auth-submit').textContent = auth.provisioned ? 'Sign in' : 'Create account';
+      authNote(auth.provisioned ? 'Chat stays open to everyone. This session is only for admin actions.' : 'First run: hold BOOT on the node for 3 seconds (release before 5) first, then create the account. The password is hashed here and never sent.');
+      $('#auth-modal').hidden = false;
+      $('#auth-user').focus();
+    }
+    function closeAuth() { $('#auth-modal').hidden = true; }
+    function renderAuth() {
+      const label = auth.signed_in ? ('signed in as ' + auth.user + (auth.admin ? ' (admin)' : '')) : 'not signed in';
+      $('#info-auth').textContent = label;
+      $('#auth-open').textContent = auth.signed_in ? 'Sign out' : 'Sign in';
+      $('#admin-users-panel').hidden = !auth.admin;
+    }
+
+    async function submitAuth() {
+      if (authBusy) return;
+      const user = $('#auth-user').value.trim(), password = $('#auth-pass').value, btn = $('#auth-submit');
+      if (!user || password.length < 8) { authNote('Use at least 8 characters.'); return; }
+      authBusy = true; btn.disabled = true; authNote(auth.provisioned ? 'Signing in...' : 'Creating account...');
+      try {
+        if (!auth.provisioned) {
+          const salt = crypto.getRandomValues(new Uint8Array(16));
+          await api('/api/users', { user, salt: toHex(salt), verifier: toHex(kdf(salt, password)) });
+          auth.provisioned = true;
+        }
+        const challenge = await api('/api/login/challenge?user=' + encodeURIComponent(user));
+        if (challenge.iterations !== 10000) throw Error('this page is out of date; reload it');
+        const proof = hmacSha256(kdf(fromHex(challenge.salt), password), fromHex(challenge.challenge));
+        const res = await api('/api/login', { user, proof: toHex(proof) });
+        if (res.error === 'queued') { authNote('All sessions are in use. Waiting, position ' + res.position + '.'); setTimeout(submitAuth, 3000); return; }
+        $('#auth-pass').value = ''; closeAuth(); await refresh();
+      } catch (e) {
+        authNote(e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.'
+          : e.message === 'physical_presence_required' ? 'Hold BOOT on the node for 3 seconds (release before 5), then create the account again.'
+          : e.message === 'invalid_credentials' ? 'Wrong user or password.'
+          : e.message === 'queued' ? 'All sessions are in use; try again shortly.'
+          : 'Sign-in failed: ' + (e.message || 'unknown error'));
+      } finally { authBusy = false; btn.disabled = false; }
+    }
+
     async function refresh() {
       try {
         state = await api('/api/state');
+        auth = await api('/api/auth'); renderAuth();
         let batch = await api('/api/messages?since=' + lastSeq);
         if (batch.reset || boot !== state.boot_id) { records.clear(); lastSeq = 0; boot = state.boot_id; batch = await api('/api/messages?since=0'); }
         for (const item of batch.messages) records.set((item.outgoing ? 'out:' : 'in:') + (item.outgoing ? item.handle : item.id) + ':' + (item.outgoing ? item.handle : item.id), item);
@@ -278,6 +409,8 @@
         const store = state.storage || {};
         const storeText = store.mounted ? (store.writable ? 'SD ready' : 'SD degraded') : (store.state || 'SD unavailable');
         statusIndicator.title = 'Web connected / AP ' + state.ap + ' / LoRa ' + state.radio + ' / ' + storeText;
+        if (!infoDrawer.hidden) showNeighbours();
+        if (!infoDrawer.hidden && auth.admin) renderAdminUsers();
       } catch (e) {}
     }
 
@@ -292,7 +425,101 @@
       finally { sending = false; countBytes(); }
     }
 
-    function showSettings() { infoDrawer.hidden = false; $('#info-node-id').textContent = state.node_id || '—'; $('#info-display-name').textContent = state.display_name || '—'; $('#info-radio').textContent = state.radio || '—'; $('#info-storage').textContent = (state.storage && state.storage.mounted) ? (state.storage.writable ? 'SD ready' : 'SD degraded') : (state.storage && state.storage.state || 'SD unavailable'); }
+    async function showNeighbours() {
+      const list = $('#neighbour-list');
+      list.replaceChildren();
+      try {
+        const rows = await api('/api/neighbours');
+        $('#info-neighbours').textContent = rows.length + ' live / ' + rows.filter(nb => nb.two_way).length + ' two-way';
+        if (!rows.length) { const none = document.createElement('div'); none.className = 'info-row'; none.textContent = 'Nothing heard yet'; list.append(none); return; }
+        for (const nb of rows) {
+          const row = document.createElement('div');
+          row.className = 'info-row';
+          const label = document.createElement('strong');
+          label.textContent = 'Node ' + nb.node + ' / ' + nb.rssi + ' dBm' + (nb.two_way ? ' / two-way' : '');
+          const bars = document.createElement('span');
+          bars.textContent = '\u25AE'.repeat(nb.bars) + '\u25AF'.repeat(4 - nb.bars);
+          bars.title = nb.bars + ' of 4 bars';
+          row.append(label, bars);
+          list.append(row);
+        }
+      } catch (e) { $('#info-neighbours').textContent = 'unavailable'; }
+    }
+
+    async function renderAdminUsers() {
+      const list = $('#admin-users-list');
+      try {
+        const rows = await api('/api/users');
+        list.replaceChildren();
+        for (const u of rows.users) {
+          const row = document.createElement('div');
+          row.className = 'info-row';
+          const label = document.createElement('strong');
+          label.textContent = u.user + (u.admin ? ' (admin)' : '');
+          const rotate = document.createElement('button');
+          rotate.className = 'name-save'; rotate.textContent = 'Set password'; rotate.onclick = () => setUserPassword(u.user);
+          const remove = document.createElement('button');
+          remove.className = 'name-save secondary'; remove.textContent = 'Remove'; remove.onclick = () => removeUser(u.user);
+          row.append(label, rotate, remove);
+          list.append(row);
+        }
+        if (!rows.users.length) list.textContent = 'No accounts yet';
+      } catch (e) { list.textContent = 'unavailable'; }
+    }
+
+    async function setUserPassword(user) {
+      const note = $('#admin-user-note'), pass = $('#admin-user-pass').value;
+      if (pass.length < 8) { note.textContent = 'Use at least 8 characters'; return; }
+      try {
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        await api('/api/users/password', { user, salt: toHex(salt), verifier: toHex(kdf(salt, pass)) });
+        $('#admin-user-pass').value = '';
+        note.textContent = 'Password changed for ' + user;
+        await refresh();
+      } catch (e) { note.textContent = e.message === 'unknown_user' ? 'No such account' : 'Password change failed'; }
+    }
+
+    async function removeUser(user) {
+      const note = $('#admin-user-note');
+      try {
+        await api('/api/users/remove', { user });
+        note.textContent = 'Removed ' + user;
+        await refresh();
+      } catch (e) {
+        note.textContent = e.message === 'last_admin' ? 'Keep at least one admin account'
+          : e.message === 'unknown_user' ? 'No such account' : 'Remove failed';
+      }
+    }
+
+    function nameMaxBytes() { return state.max_name_bytes || 20; }
+
+    function countNameBytes() {
+      const btn = $('#name-save');
+      if (btn.textContent !== 'Save name' && btn.textContent !== 'Saved') btn.textContent = 'Save name';
+      const n = new TextEncoder().encode($('#name-input').value).length;
+      $('#name-bytes').textContent = n + ' / ' + nameMaxBytes() + ' bytes';
+      $('#name-bytes').classList.toggle('warn', n > nameMaxBytes());
+      $('#name-save').disabled = n > nameMaxBytes();
+      return n;
+    }
+
+    async function saveName() {
+      if (!auth.admin) { openAuth(); return; }
+      const input = $('#name-input'), btn = $('#name-save');
+      if (countNameBytes() > nameMaxBytes()) return; /* the button is disabled; belt and braces */
+      btn.disabled = true;
+      try {
+        await api('/api/name', { display_name: input.value });
+        state.display_name = input.value.trim();
+        headerName.textContent = 'Node ' + state.node_id + ' / ' + state.display_name;
+        btn.textContent = 'Saved';
+        countNameBytes();
+      } catch (e) {
+        btn.textContent = e.message === 'reserved_name' ? 'Reserved name' : e.message === 'rate_limited' ? 'Too often, wait' : 'Invalid name';
+      } finally { btn.disabled = false; }
+    }
+
+    function showSettings() { infoDrawer.hidden = false; $('#info-node-id').textContent = state.node_id || '—'; $('#name-input').value = state.display_name || ''; $('#name-save').textContent = 'Save name'; countNameBytes(); $('#info-radio').textContent = state.radio || '—'; $('#info-storage').textContent = (state.storage && state.storage.mounted) ? (state.storage.writable ? 'SD ready' : 'SD degraded') : (state.storage && state.storage.state || 'SD unavailable'); showNeighbours(); }
     function closeSettings() { infoDrawer.hidden = true; }
 
     document.addEventListener('DOMContentLoaded', async () => {
@@ -300,6 +527,17 @@
       sendBtn.disabled = true;
       byteCounter.textContent = '0 characters';
       settingsBtn.onclick = showSettings;
+      $('#name-save').onclick = saveName;
+      $('#auth-submit').onclick = submitAuth;
+      $('#auth-cancel').onclick = closeAuth;
+      $('#auth-pass').onkeydown = e => { if (e.key === 'Enter') submitAuth(); };
+      $('#auth-open').onclick = async () => {
+        if (!auth.signed_in) { openAuth(); return; }
+        try { await api('/api/logout', {}); } catch (e) {}
+        auth = { provisioned: auth.provisioned, signed_in: false, admin: false, user: '' };
+        renderAuth();
+      };
+      $('#name-input').addEventListener('input', countNameBytes);
       closeDrawer.onclick = closeSettings;
       backBtn.onclick = () => chatPane.classList.remove('mobile-chat');
       sendBtn.onclick = sendMessage;

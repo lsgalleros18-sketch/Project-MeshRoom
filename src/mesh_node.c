@@ -56,9 +56,8 @@ mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,
     if (parsed->type == MESH_TYPE_ACK &&
         !mesh_v3_ack_decode(parsed->payload, parsed->payload_length, &ack_node, &ack_seq)) return result;
 
-    /* Neighbour discovery: observe this frame's sender. */
-    mesh_neighbour_observe(&node->neighbour_table, parsed->tx_node, 0, 0, now_ms);
-    mesh_neighbour_tick(&node->neighbour_table, now_ms);
+    /* Neighbour RSSI belongs to the radio backend, which is the only place
+     * that knows it; observing 0 dBm here dragged every reading to full bars. */
 
     if (mesh_replay_observe(&node->replay, parsed->tx_node, parsed->nonce_counter) != MESH_REPLAY_ACCEPT)
     {

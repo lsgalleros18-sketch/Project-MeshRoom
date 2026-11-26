@@ -2,6 +2,7 @@
 #include "mesh_protocol.h"
 #include "mesh_manager.h"
 #include "mesh_ratelimit.h"
+#include "mesh_auth.h"
 #include "mesh_airtime.h"
 #include "mesh_dns.h"
 #include "mesh_storage.h"
@@ -47,6 +48,8 @@ static uint8_t s_radio_version;
 static uint32_t s_boot_id;
 static bool s_factory_reset_pending;
 static char s_factory_reset_state[12]="idle";
+/* When the BOOT hold opened the first-admin claim window (0 = closed). */
+static uint32_t s_presence_until_ms;
 typedef struct {bool used,visible,outgoing,broadcast,recovered;uint32_t id,handle,seq,origin_boot_id;uint64_t time_ms;char source[5],destination[5],name[MESH_MAX_NAME_BYTES+1],text[MESH_MAX_PAYLOAD];char status[24];} history_record_t;
 typedef enum {STATUS_QUEUED,STATUS_AWAITING,STATUS_SENT,STATUS_DELIVERED,STATUS_FAILED} outbound_state_t;
 typedef struct {bool used,broadcast;uint32_t handle,id;outbound_state_t state;} outbound_status_t;
@@ -62,7 +65,11 @@ static outbound_status_t s_outbound[STATUS_CAPACITY];
 static uint32_t s_next_handle;
 static char s_key_fingerprint[9];
 static mesh_rl_t s_ratelimit;
-static mesh_airtime_t s_airtime;
+/* Renames get their own buckets so chat cannot spend a rename allowance and a
+ * rename flood cannot silence the chat. */
+static mesh_rl_t s_name_ratelimit;
+static uint32_t peer_station(httpd_req_t *r);
+static bool auth_admin(httpd_req_t *r,char user[MESH_AUTH_NAME]);
 static portMUX_TYPE s_status_mux=portMUX_INITIALIZER_UNLOCKED;
 
 static bool submit_history_record(const history_record_t *m)
@@ -83,7 +90,9 @@ static uint32_t read_utf8_cp(const uint8_t *s,size_t *width)
 }
 static bool unicode_space(uint32_t cp){return cp==0x20||cp==0xA0||cp==0x1680||(cp>=0x2000&&cp<=0x200A)||cp==0x202F||cp==0x205F||cp==0x3000;}
 static bool message_has_content(const char *text){size_t n=strlen(text),i=0,w;while(i<n){uint32_t cp=read_utf8_cp((const uint8_t *)text+i,&w);if(!unicode_space(cp)&&cp!='\n'&&cp!='\t'&&cp!='\r')return true;i+=w;}return false;}
-static bool name_valid(const char *name, size_t n)
+/* Shape only: the reserved-word policy is in mesh_protocol.c, where the host
+ * suite can reach it; this file is firmware-only. */
+static bool name_shape_ok(const char *name, size_t n)
 {
     /* The v3 payload carries at most 20 name bytes; validating against the
      * larger v2 constant let a node accept a name it could never transmit. */
@@ -91,6 +100,12 @@ static bool name_valid(const char *name, size_t n)
     size_t a=0,b=n,w;while(a<b&&unicode_space(read_utf8_cp((const uint8_t *)name+a,&w)))a+=w;
     while(b>a){size_t start=b-1;while(start>a&&(((uint8_t)name[start]&0xC0)==0x80))--start;uint32_t cp=read_utf8_cp((const uint8_t *)name+start,&w);if(start+w!=b||!unicode_space(cp))break;b=start;}
     return b>a;
+}
+/* Reserved words are rejected on the way in; a name already stored keeps the
+ * node bootable, so the load path checks the shape only. */
+static bool name_valid(const char *name, size_t n)
+{
+    return name_shape_ok(name, n) && !mesh_name_reserved(name, n);
 }
 /* Names stored before the 20-byte limit are shortened, not rejected, so an
  * updated node keeps its identity instead of landing in storage error. */
@@ -160,7 +175,7 @@ static void reconcile_statuses_locked(void)
 static esp_err_t send_json(httpd_req_t *r, int status, const char *json)
 {
     httpd_resp_set_type(r,"application/json; charset=utf-8");
-    if(status!=200) httpd_resp_set_status(r,status==400?"400 Bad Request":status==409?"409 Conflict":"500 Internal Server Error");
+    if(status!=200){char value[48];snprintf(value,sizeof value,"%d %s",status,status==400?"Bad Request":status==409?"Conflict":status==500?"Internal Server Error":"Error");httpd_resp_set_status(r,value);}
     return httpd_resp_send(r,json,HTTPD_RESP_USE_STRLEN);
 }
 static esp_err_t send_status_json(httpd_req_t *r, int status, const char *label, const char *json)
@@ -199,6 +214,7 @@ static esp_err_t logs_handler(httpd_req_t *r)
 }
 static esp_err_t storage_test_start_handler(httpd_req_t *r)
 {
+    if(!auth_admin(r,NULL))return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
     char body[65]; if(r->content_len<=0||r->content_len>=sizeof(body))return send_json(r,400,"{\"error\":\"invalid_mode\"}");
     size_t got=0;while(got<(size_t)r->content_len){int n=httpd_req_recv(r,body+got,(size_t)r->content_len-got);if(n<=0)return send_json(r,400,"{\"error\":\"invalid_mode\"}");got+=(size_t)n;}body[got]=0;
     char *p=body;while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n')++p;
@@ -247,7 +263,7 @@ static esp_err_t state_handler(httpd_req_t *r)
         n=snprintf(json+u,sizeof(json)-u,"%u,\"radio\":",count);u+=(size_t)n;if(!json_append_string(json,sizeof(json),&u,radio))return ESP_ERR_NO_MEM;
         size_t history_used=0,awaiting=0,pending_used=0;xSemaphoreTake(s_storage_lock,portMAX_DELAY);for(size_t i=0;i<HISTORY_CAPACITY;++i)if(s_history[i].used){++history_used;if(strcmp(s_history[i].status,"Sent, awaiting confirmation")==0)++awaiting;}xSemaphoreGive(s_storage_lock);
         portENTER_CRITICAL(&s_status_mux);for(size_t i=0;i<STATUS_CAPACITY;++i)if(s_outbound[i].used&&s_outbound[i].id&&!s_outbound[i].broadcast&&(s_outbound[i].state==STATUS_QUEUED||s_outbound[i].state==STATUS_AWAITING))++pending_used;portEXIT_CRITICAL(&s_status_mux);
-        n=snprintf(json+u,sizeof(json)-u,",\"radio_version\":%u,\"max_message_bytes\":%u,\"boot_id\":%u,\"history_capacity\":%u,\"history_used\":%u,\"awaiting_confirmation\":%u,\"pending_used\":%u,\"pending_capacity\":%u,\"dropped_incoming_events\":%u,\"dropped_status_events\":%u,\"history_drops\":%u,\"web_polling\":\"%s\",\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s,\"queued_events\":%u,\"inflight_events\":%u,\"persisted_events\":%u,\"failed_events\":%u}}",(unsigned)radio_version,(unsigned)mesh_max_message_bytes(strlen(name)),(unsigned)s_boot_id,HISTORY_CAPACITY,(unsigned)history_used,(unsigned)awaiting,(unsigned)pending_used,MESH_PENDING_CAPACITY,(unsigned)s_dropped_incoming,(unsigned)s_dropped_status,(unsigned)s_history_drops,((uint32_t)(esp_timer_get_time()/1000000)-s_last_poll_s<10)?"Connected":"Reconnecting",storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false",(unsigned)storage.queued_events,(unsigned)storage.inflight_events,(unsigned)storage.persisted_events,(unsigned)storage.failed_events);if(n<0||(size_t)n>=sizeof(json)-u)return ESP_ERR_NO_MEM;
+        n=snprintf(json+u,sizeof(json)-u,",\"radio_version\":%u,\"max_message_bytes\":%u,\"max_name_bytes\":%u,\"boot_id\":%u,\"history_capacity\":%u,\"history_used\":%u,\"awaiting_confirmation\":%u,\"pending_used\":%u,\"pending_capacity\":%u,\"dropped_incoming_events\":%u,\"dropped_status_events\":%u,\"history_drops\":%u,\"web_polling\":\"%s\",\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s,\"queued_events\":%u,\"inflight_events\":%u,\"persisted_events\":%u,\"failed_events\":%u}}",(unsigned)radio_version,(unsigned)mesh_max_message_bytes(strlen(name)),(unsigned)MESH_V3_MAX_NAME_BYTES,(unsigned)s_boot_id,HISTORY_CAPACITY,(unsigned)history_used,(unsigned)awaiting,(unsigned)pending_used,MESH_PENDING_CAPACITY,(unsigned)s_dropped_incoming,(unsigned)s_dropped_status,(unsigned)s_history_drops,((uint32_t)(esp_timer_get_time()/1000000)-s_last_poll_s<10)?"Connected":"Reconnecting",storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false",(unsigned)storage.queued_events,(unsigned)storage.inflight_events,(unsigned)storage.persisted_events,(unsigned)storage.failed_events);if(n<0||(size_t)n>=sizeof(json)-u)return ESP_ERR_NO_MEM;
     }else n=snprintf(json,sizeof(json),"{\"setup_state\":\"%s\",\"project_name\":\"Project Meshroom\",\"ssid\":\"%s\",\"ap\":\"Running\",\"stations\":%u,\"radio\":\"Not started (setup required)\",\"suggested_node_id\":%u,\"boot_id\":%u,\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s}}",s_boot_state==MESH_BOOT_STORAGE_ERROR?"storage_error":"unconfigured",s_ssid,count,(unsigned)(esp_random()%9999U+1U),(unsigned)s_boot_id,storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false");
     if(n<0||(size_t)n>=sizeof(json))return ESP_ERR_NO_MEM;
     char reset_state[sizeof(s_factory_reset_state)];xSemaphoreTake(s_storage_lock,portMAX_DELAY);snprintf(reset_state,sizeof(reset_state),"%s",s_factory_reset_state);xSemaphoreGive(s_storage_lock);
@@ -265,8 +281,10 @@ static esp_err_t setup_handler(httpd_req_t *r)
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool setup_allowed=s_boot_state==MESH_BOOT_UNCONFIGURED;xSemaphoreGive(s_storage_lock);
     if(!setup_allowed)return send_json(r,409,"{\"error\":\"setup_locked\"}");
     char body[MAX_BODY+1],new_id[5],new_name[MESH_MAX_NAME_BYTES+1];int got=receive_body(r,body);if(got<0)return send_json(r,400,"{\"error\":\"request_too_large_or_empty\"}");
-    if(!json_field(body,(size_t)got,"node_id",new_id,sizeof(new_id))||!json_field(body,(size_t)got,"display_name",new_name,sizeof(new_name))||!mesh_node_id_numeric_valid(new_id)||!name_valid(new_name,strlen(new_name)))return send_json(r,400,"{\"error\":\"invalid_node_id_or_display_name\"}");
+    if(!json_field(body,(size_t)got,"node_id",new_id,sizeof(new_id))||!json_field(body,(size_t)got,"display_name",new_name,sizeof(new_name))||!mesh_node_id_numeric_valid(new_id))return send_json(r,400,"{\"error\":\"invalid_node_id_or_display_name\"}");
     trim_name(new_name);
+    if(mesh_name_reserved(new_name,strlen(new_name)))return send_json(r,400,"{\"error\":\"reserved_name\"}");
+    if(!name_valid(new_name,strlen(new_name)))return send_json(r,400,"{\"error\":\"invalid_node_id_or_display_name\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
     if(s_boot_state!=MESH_BOOT_UNCONFIGURED){xSemaphoreGive(s_storage_lock);return send_json(r,409,"{\"error\":\"setup_locked\"}");}
     nvs_handle_t h=0; esp_err_t e=nvs_open(NVS_NS,NVS_READWRITE,&h);
@@ -310,11 +328,271 @@ esp_err_t mesh_web_factory_reset_physical(void)
     if(xTaskCreate(factory_reset_task,"mesh_reset",4096,NULL,5,NULL)!=pdPASS){xSemaphoreTake(s_storage_lock,portMAX_DELAY);s_factory_reset_pending=false;snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"failed");xSemaphoreGive(s_storage_lock);return ESP_ERR_NO_MEM;}
     return ESP_OK;
 }
+/* shortcut: a 3 s BOOT hold opens the claim for two minutes after release;
+ * upgrade to a one-shot code shown on the device if a node ever needs a
+ * narrower window than that. */
+#define PRESENCE_WINDOW_MS 120000u
+/* Same physical check as the reset. A node with no accounts has nobody to ask,
+ * so the claim is authorised by someone standing at the board, not by whoever
+ * happens to be in WiFi range when the node is first provisioned. */
+void mesh_web_physical_presence(void)
+{
+    if(!s_storage_lock)return;
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    s_presence_until_ms=(uint32_t)(esp_timer_get_time()/1000)+PRESENCE_WINDOW_MS;
+    xSemaphoreGive(s_storage_lock);
+}
+/* ---- accounts and sessions (MASTERLIST section 8) ---- */
+static mesh_auth_t s_auth;
+
+static uint32_t auth_now_ms(void){return (uint32_t)(esp_timer_get_time()/1000);}
+static void auth_hex_encode(const uint8_t *in,size_t bytes,char *out)
+{
+    static const char digits[]="0123456789abcdef";
+    for(size_t i=0;i<bytes;++i){out[i*2]=digits[in[i]>>4];out[i*2+1]=digits[in[i]&0x0F];}
+    out[bytes*2]=0;
+}
+static bool auth_hex_decode(const char *hex,uint8_t *out,size_t bytes)
+{
+    if(!hex||strlen(hex)!=bytes*2)return false;
+    for(size_t i=0;i<bytes;++i){int hi=hex_value(hex[i*2]),lo=hex_value(hex[i*2+1]);if(hi<0||lo<0)return false;out[i]=(uint8_t)((hi<<4)|lo);}
+    return true;
+}
+/* The session token travels in a cookie; nothing but a browser talks to these
+ * routes, so there is no second header-token path to keep in step. */
+static bool auth_cookie(httpd_req_t *r,char token[MESH_AUTH_TOKEN_CHARS+1])
+{
+    char header[192];
+    if(httpd_req_get_hdr_value_str(r,"Cookie",header,sizeof header)!=ESP_OK)return false;
+    const char *p=header;
+    while(*p){
+        while(*p==' '||*p==';')++p;
+        if(!strncmp(p,"mr_session=",11)){p+=11;size_t n=0;while(*p&&*p!=';'&&n<MESH_AUTH_TOKEN_CHARS)token[n++]=*p++;token[n]=0;return n==MESH_AUTH_TOKEN_CHARS;}
+        while(*p&&*p!=';')++p;
+    }
+    return false;
+}
+static bool auth_admin(httpd_req_t *r,char user[MESH_AUTH_NAME])
+{
+    char token[MESH_AUTH_TOKEN_CHARS+1];bool admin=false;
+    if(!auth_cookie(r,token))return false;
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    bool ok=mesh_auth_session(&s_auth,token,auth_now_ms(),&admin,user)&&admin;
+    xSemaphoreGive(s_storage_lock);
+    return ok;
+}
+static esp_err_t auth_save_locked(void)
+{
+    nvs_handle_t h=0;esp_err_t e=nvs_open(NVS_NS,NVS_READWRITE,&h);
+    if(e!=ESP_OK)return e;
+    for(unsigned i=0;i<MESH_AUTH_MAX_USERS&&e==ESP_OK;++i){
+        const mesh_auth_user_t *u=mesh_auth_user_at(&s_auth,i);char key[16];
+        if(!u||!u->used){
+            /* A removed account must not return on the next boot. */
+            static const char *const suffix[]={"n","s","v","a"};
+            for(unsigned k=0;k<4;++k){snprintf(key,sizeof key,"u%u_%s",i,suffix[k]);esp_err_t r=nvs_erase_key(h,key);if(r!=ESP_OK&&r!=ESP_ERR_NVS_NOT_FOUND)e=r;}
+            continue;
+        }
+        snprintf(key,sizeof key,"u%u_n",i);e=nvs_set_str(h,key,u->name);
+        if(e==ESP_OK){snprintf(key,sizeof key,"u%u_s",i);e=nvs_set_blob(h,key,u->salt,sizeof u->salt);}
+        if(e==ESP_OK){snprintf(key,sizeof key,"u%u_v",i);e=nvs_set_blob(h,key,u->verifier,sizeof u->verifier);}
+        if(e==ESP_OK){snprintf(key,sizeof key,"u%u_a",i);e=nvs_set_u8(h,key,u->admin?1:0);}
+    }
+    if(e==ESP_OK)e=nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+/* Users live in NVS beside the node identity: a factory reset removes them, and
+ * re-provisioning re-enters the same credentials rather than inventing a new
+ * password. Only the salted verifier is stored; the password never arrives. */
+static void auth_load(void)
+{
+    mesh_auth_init(&s_auth,7);
+    nvs_handle_t h=0;
+    if(nvs_open(NVS_NS,NVS_READONLY,&h)!=ESP_OK)return;
+    for(unsigned i=0;i<MESH_AUTH_MAX_USERS;++i){
+        char key[16],name[MESH_AUTH_NAME];uint8_t salt[MESH_AUTH_SALT],verifier[MESH_AUTH_VERIFIER],admin=0;
+        size_t n=sizeof name,s=sizeof salt,v=sizeof verifier;
+        snprintf(key,sizeof key,"u%u_n",i);if(nvs_get_str(h,key,name,&n)!=ESP_OK)continue;
+        snprintf(key,sizeof key,"u%u_s",i);if(nvs_get_blob(h,key,salt,&s)!=ESP_OK)continue;
+        snprintf(key,sizeof key,"u%u_v",i);if(nvs_get_blob(h,key,verifier,&v)!=ESP_OK)continue;
+        snprintf(key,sizeof key,"u%u_a",i);(void)nvs_get_u8(h,key,&admin);
+        (void)mesh_auth_add_user(&s_auth,name,admin!=0,salt,verifier);
+    }
+    nvs_close(h);
+}
+static esp_err_t auth_state_handler(httpd_req_t *r)
+{
+    char token[MESH_AUTH_TOKEN_CHARS+1],who[MESH_AUTH_NAME]="";bool admin=false,signed_in=false,has=auth_cookie(r,token);
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    if(has)signed_in=mesh_auth_peek(&s_auth,token,auth_now_ms(),&admin,who);
+    bool provisioned=mesh_auth_provisioned(&s_auth);unsigned in_use=mesh_auth_sessions_in_use(&s_auth),cap=s_auth.cap;
+    xSemaphoreGive(s_storage_lock);
+    char json[192];
+    snprintf(json,sizeof json,"{\"provisioned\":%s,\"signed_in\":%s,\"user\":\"%s\",\"admin\":%s,\"sessions\":%u,\"cap\":%u}",
+        provisioned?"true":"false",signed_in?"true":"false",signed_in?who:"",admin?"true":"false",in_use,cap);
+    return send_json(r,200,json);
+}
+static esp_err_t login_challenge_handler(httpd_req_t *r)
+{
+    char query[64],name[MESH_AUTH_NAME]="admin";
+    if(httpd_req_get_url_query_str(r,query,sizeof query)==ESP_OK){char value[MESH_AUTH_NAME];if(httpd_query_key_value(query,"user",value,sizeof value)==ESP_OK)snprintf(name,sizeof name,"%s",value);}
+    uint8_t random[MESH_AUTH_CHALLENGE];esp_fill_random(random,sizeof random);
+    char salt_hex[MESH_AUTH_SALT*2+1],challenge_hex[MESH_AUTH_CHALLENGE*2+1];
+    uint32_t retry=0;bool provisioned,locked=false,known=false;
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    provisioned=mesh_auth_provisioned(&s_auth);
+    const mesh_auth_user_t *u=provisioned?mesh_auth_user(&s_auth,name):NULL;known=u!=NULL;
+    uint32_t now=auth_now_ms();
+    if(u&&u->lock_until&&(int32_t)(now-u->lock_until)<0){locked=true;retry=(u->lock_until-now+999u)/1000u;}
+    if(u&&!locked){mesh_auth_new_challenge(&s_auth,name,random,now);auth_hex_encode(u->salt,MESH_AUTH_SALT,salt_hex);auth_hex_encode(random,MESH_AUTH_CHALLENGE,challenge_hex);}
+    xSemaphoreGive(s_storage_lock);
+    if(!provisioned)return send_status_json(r,409,"Conflict","{\"error\":\"not_provisioned\"}");
+    if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
+    if(locked){char value[16],json[80];snprintf(value,sizeof value,"%u",(unsigned)retry);httpd_resp_set_hdr(r,"Retry-After",value);snprintf(json,sizeof json,"{\"error\":\"locked\",\"retry_after_s\":%u}",(unsigned)retry);return send_status_json(r,423,"Locked",json);}
+    char json[192];
+    snprintf(json,sizeof json,"{\"user\":\"%s\",\"salt\":\"%s\",\"iterations\":%u,\"challenge\":\"%s\"}",name,salt_hex,(unsigned)MESH_AUTH_ITERATIONS,challenge_hex);
+    return send_json(r,200,json);
+}
+static esp_err_t login_handler(httpd_req_t *r)
+{
+    char body[MAX_BODY+1],name[MESH_AUTH_NAME],proof_hex[65];int got=receive_body(r,body);
+    if(got<0||!json_field(body,(size_t)got,"user",name,sizeof name)||!json_field(body,(size_t)got,"proof",proof_hex,sizeof proof_hex))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
+    uint8_t proof[32],token[16];if(!auth_hex_decode(proof_hex,proof,sizeof proof))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
+    esp_fill_random(token,sizeof token);
+    unsigned position=0;mesh_auth_result_t res;
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    res=mesh_auth_login(&s_auth,name,proof,token,auth_now_ms(),&position);
+    xSemaphoreGive(s_storage_lock);
+    if(res==MESH_AUTH_OK){
+        char token_hex[MESH_AUTH_TOKEN_CHARS+1],cookie[96];auth_hex_encode(token,sizeof token,token_hex);
+        snprintf(cookie,sizeof cookie,"mr_session=%s; Path=/; Max-Age=%u; HttpOnly; SameSite=Strict",token_hex,(unsigned)(MESH_AUTH_IDLE_MS/1000));
+        httpd_resp_set_hdr(r,"Set-Cookie",cookie);
+        bool admin=false;char who[MESH_AUTH_NAME]="";
+        xSemaphoreTake(s_storage_lock,portMAX_DELAY);(void)mesh_auth_session(&s_auth,token_hex,auth_now_ms(),&admin,who);xSemaphoreGive(s_storage_lock);
+        char json[96];snprintf(json,sizeof json,"{\"ok\":true,\"user\":\"%s\",\"admin\":%s}",who,admin?"true":"false");
+        return send_json(r,200,json);
+    }
+    if(res==MESH_AUTH_QUEUED){char json[64];snprintf(json,sizeof json,"{\"error\":\"queued\",\"position\":%u}",position);return send_status_json(r,202,"Accepted",json);}
+    if(res==MESH_AUTH_FULL)return send_status_json(r,503,"Service Unavailable","{\"error\":\"login_queue_full\"}");
+    if(res==MESH_AUTH_LOCKED){char value[16],json[96];snprintf(value,sizeof value,"%u",(unsigned)(MESH_AUTH_LOCK_MS/1000));httpd_resp_set_hdr(r,"Retry-After",value);snprintf(json,sizeof json,"{\"error\":\"locked\",\"retry_after_s\":%u}",(unsigned)(MESH_AUTH_LOCK_MS/1000));return send_status_json(r,423,"Locked",json);}
+    if(res==MESH_AUTH_NO_CHALLENGE)return send_status_json(r,409,"Conflict","{\"error\":\"challenge_required\"}");
+    ESP_LOGW(TAG,"failed login for user %.16s",name);
+    return send_status_json(r,401,"Unauthorized","{\"error\":\"invalid_credentials\"}");
+}
+static esp_err_t logout_handler(httpd_req_t *r)
+{
+    char token[MESH_AUTH_TOKEN_CHARS+1];
+    if(auth_cookie(r,token)){xSemaphoreTake(s_storage_lock,portMAX_DELAY);mesh_auth_logout(&s_auth,token);xSemaphoreGive(s_storage_lock);}
+    httpd_resp_set_hdr(r,"Set-Cookie","mr_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
+    return send_json(r,200,"{\"ok\":true}");
+}
+/* Creating the first admin needs no session (nobody exists to sign in), but it
+ * does need the BOOT-hold window, so a node cannot be claimed from across the
+ * room. Every later user is added by an admin session. */
+static esp_err_t users_handler(httpd_req_t *r)
+{
+    char body[MAX_BODY+1],name[MESH_AUTH_NAME],salt_hex[MESH_AUTH_SALT*2+1],verifier_hex[MESH_AUTH_VERIFIER*2+1];int got=receive_body(r,body);
+    if(got<0||!json_field(body,(size_t)got,"user",name,sizeof name)||!json_field(body,(size_t)got,"salt",salt_hex,sizeof salt_hex)||!json_field(body,(size_t)got,"verifier",verifier_hex,sizeof verifier_hex))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
+    uint8_t salt[MESH_AUTH_SALT],verifier[MESH_AUTH_VERIFIER];
+    if(!auth_hex_decode(salt_hex,salt,sizeof salt)||!auth_hex_decode(verifier_hex,verifier,sizeof verifier))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
+    bool admin=auth_admin(r,NULL);
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    bool first=!mesh_auth_provisioned(&s_auth);
+    bool present=first&&(int32_t)(s_presence_until_ms-auth_now_ms())>0;
+    xSemaphoreGive(s_storage_lock);
+    if(!first&&!admin)return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
+    if(first&&!present)return send_status_json(r,403,"Forbidden","{\"error\":\"physical_presence_required\"}");
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    /* Decided under the lock: two claims that both saw an empty table must not
+     * let the loser in as a sessionless account. */
+    first=!mesh_auth_provisioned(&s_auth);
+    /* An existing name is a password change, not a create: letting add_user
+     * overwrite it here would silently flip its admin flag. */
+    bool exists=mesh_auth_user(&s_auth,name)!=NULL;
+    bool allowed=!exists&&(first?present:admin);
+    bool ok=allowed&&mesh_auth_add_user(&s_auth,name,first,salt,verifier);
+    esp_err_t e=ok?auth_save_locked():ESP_ERR_INVALID_ARG;
+    if(ok&&first)s_presence_until_ms=0;
+    xSemaphoreGive(s_storage_lock);
+    if(exists)return send_status_json(r,409,"Conflict","{\"error\":\"user_exists\"}");
+    if(!allowed)return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
+    if(!ok)return send_status_json(r,409,"Conflict","{\"error\":\"user_limit_or_invalid_name\"}");
+    if(e!=ESP_OK){ESP_LOGE(TAG,"user persistence failed: %s",esp_err_to_name(e));return send_json(r,500,"{\"error\":\"storage_write_failed\"}");}
+    char json[64];snprintf(json,sizeof json,"{\"ok\":true,\"admin\":%s}",first?"true":"false");
+    return send_json(r,200,json);
+}
+/* Admin-only: who exists, so a factory reset is not the only way to find out.
+ * Creation validates the name, so it needs no JSON escaping here. */
+static esp_err_t users_list_handler(httpd_req_t *r)
+{
+    if(!auth_admin(r,NULL))return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
+    char json[256];size_t used=(size_t)snprintf(json,sizeof json,"{\"users\":[");bool first=true;
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    for(unsigned i=0;i<MESH_AUTH_MAX_USERS;++i){
+        const mesh_auth_user_t *u=mesh_auth_user_at(&s_auth,i);
+        if(!u||!u->used)continue;
+        used+=(size_t)snprintf(json+used,sizeof json-used,"%s{\"user\":\"%s\",\"admin\":%s}",first?"":",",u->name,u->admin?"true":"false");
+        first=false;
+    }
+    xSemaphoreGive(s_storage_lock);
+    snprintf(json+used,sizeof json-used,"]}");
+    return send_json(r,200,json);
+}
+/* Admin-only. The last admin is kept, so this cannot lock the node out of its
+ * own admin actions; the removed account loses its sessions immediately. */
+static esp_err_t users_remove_handler(httpd_req_t *r)
+{
+    if(!auth_admin(r,NULL))return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
+    char body[MAX_BODY+1],name[MESH_AUTH_NAME];int got=receive_body(r,body);
+    if(got<0||!json_field(body,(size_t)got,"user",name,sizeof name))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    bool known=mesh_auth_user(&s_auth,name)!=NULL;
+    bool ok=known&&mesh_auth_remove_user(&s_auth,name);
+    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    xSemaphoreGive(s_storage_lock);
+    if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
+    if(!ok)return send_status_json(r,409,"Conflict","{\"error\":\"last_admin\"}");
+    if(e!=ESP_OK){ESP_LOGE(TAG,"user removal persistence failed: %s",esp_err_to_name(e));return send_json(r,500,"{\"error\":\"storage_write_failed\"}");}
+    return send_json(r,200,"{\"ok\":true}");
+}
+/* Admin-only: rotate a password. The client sends a fresh salt and verifier, so
+ * the password still never crosses the network, and the lockout is cleared. */
+static esp_err_t users_password_handler(httpd_req_t *r)
+{
+    if(!auth_admin(r,NULL))return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
+    char body[MAX_BODY+1],name[MESH_AUTH_NAME],salt_hex[MESH_AUTH_SALT*2+1],verifier_hex[MESH_AUTH_VERIFIER*2+1];int got=receive_body(r,body);
+    if(got<0||!json_field(body,(size_t)got,"user",name,sizeof name)||!json_field(body,(size_t)got,"salt",salt_hex,sizeof salt_hex)||!json_field(body,(size_t)got,"verifier",verifier_hex,sizeof verifier_hex))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
+    uint8_t salt[MESH_AUTH_SALT],verifier[MESH_AUTH_VERIFIER];
+    if(!auth_hex_decode(salt_hex,salt,sizeof salt)||!auth_hex_decode(verifier_hex,verifier,sizeof verifier))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
+    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    bool known=mesh_auth_user(&s_auth,name)!=NULL;
+    bool ok=known&&mesh_auth_set_verifier(&s_auth,name,salt,verifier);
+    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    xSemaphoreGive(s_storage_lock);
+    if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
+    if(e!=ESP_OK){ESP_LOGE(TAG,"password persistence failed: %s",esp_err_to_name(e));return send_json(r,500,"{\"error\":\"storage_write_failed\"}");}
+    return send_json(r,200,"{\"ok\":true}");
+}
+
 static esp_err_t name_handler(httpd_req_t *r)
 {
+    if(!auth_admin(r,NULL))return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool configured=s_boot_state==MESH_BOOT_CONFIGURED&&!s_factory_reset_pending;xSemaphoreGive(s_storage_lock);
     if(!configured)return send_json(r,409,"{\"error\":\"setup_required\"}");
-    char body[MAX_BODY+1],new_name[MESH_MAX_NAME_BYTES+1];int got=receive_body(r,body);if(got<0||!json_field(body,(size_t)got,"display_name",new_name,sizeof(new_name))||!name_valid(new_name,strlen(new_name)))return send_json(r,400,"{\"error\":\"invalid_display_name\"}");trim_name(new_name);
+    char body[MAX_BODY+1],new_name[MESH_MAX_NAME_BYTES+1];int got=receive_body(r,body);
+    if(got<0||!json_field(body,(size_t)got,"display_name",new_name,sizeof(new_name)))return send_json(r,400,"{\"error\":\"invalid_display_name\"}");
+    trim_name(new_name);
+    if(mesh_name_reserved(new_name,strlen(new_name)))return send_json(r,400,"{\"error\":\"reserved_name\"}");
+    if(!name_valid(new_name,strlen(new_name)))return send_json(r,400,"{\"error\":\"invalid_display_name\"}");
+    /* The admin session is the real guard; the allowance still bounds retries. */
+    uint32_t retry_ms=0;
+    if(!mesh_rl_allow(&s_name_ratelimit,peer_station(r),(uint32_t)(esp_timer_get_time()/1000),&retry_ms)){
+        unsigned wait=(retry_ms+999u)/1000u;if(!wait)wait=1;
+        char value[16],json[96];snprintf(value,sizeof(value),"%u",wait);
+        snprintf(json,sizeof(json),"{\"error\":\"rate_limited\",\"retry_after_s\":%u}",wait);
+        httpd_resp_set_hdr(r,"Retry-After",value);return send_status_json(r,429,"Too Many Requests",json);
+    }
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);if(s_factory_reset_pending){xSemaphoreGive(s_storage_lock);return send_json(r,409,"{\"error\":\"factory_reset_running\"}");}nvs_handle_t h=0; esp_err_t e=nvs_open(NVS_NS,NVS_READWRITE,&h);
     if(e==ESP_OK)e=nvs_set_str(h,"display_name",new_name);
     if(e==ESP_OK)e=nvs_commit(h);
@@ -379,6 +657,27 @@ static void store_task(void *unused)
         }
     }
 }
+static mesh_web_neighbours_t s_neighbours_source;
+void mesh_web_set_neighbours_source(mesh_web_neighbours_t source){s_neighbours_source=source;}
+static mesh_web_airtime_t s_airtime_source;
+void mesh_web_set_airtime_source(mesh_web_airtime_t source){s_airtime_source=source;}
+/* Rows are already the live ones: the caller filters by silence. */
+static esp_err_t neighbours_handler(httpd_req_t *r)
+{
+    mesh_web_neighbour_t rows[MESH_WEB_NEIGHBOURS_MAX];
+    size_t count=s_neighbours_source?s_neighbours_source(rows,MESH_WEB_NEIGHBOURS_MAX):0;
+    char json[MESH_WEB_NEIGHBOURS_MAX*64+8];
+    size_t u=0;
+    json[u++]='[';
+    for(size_t i=0;i<count;++i){
+        int n=snprintf(json+u,sizeof(json)-u,"%s{\"node\":%u,\"rssi\":%d,\"bars\":%u,\"two_way\":%s}",i?",":"",(unsigned)rows[i].node,(int)rows[i].rssi_dbm,(unsigned)rows[i].bars,rows[i].two_way?"true":"false");
+        if(n<0||(size_t)n>=sizeof(json)-u)return ESP_ERR_NO_MEM;
+        u+=(size_t)n;
+    }
+    if(u+2>sizeof(json))return ESP_ERR_NO_MEM;
+    memcpy(json+u,"]",2);
+    return send_json(r,200,json);
+}
 static esp_err_t messages_handler(httpd_req_t *r)
 {
     s_last_poll_s=(uint32_t)(esp_timer_get_time()/1000000);
@@ -422,12 +721,11 @@ static esp_err_t send_handler(httpd_req_t *r)
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool radio_ready=strcmp(s_radio,"Ready")==0,reset_again=s_factory_reset_pending;xSemaphoreGive(s_storage_lock);
     if(reset_again)return send_json(r,409,"{\"error\":\"factory_reset_running\"}");
     if(!radio_ready||!s_sender)return send_json(r,409,"{\"error\":\"radio_not_ready\"}");
-    /* Airtime limiter: check if we have enough credits for this payload. */
-    uint32_t airtime_wait = 0;
-    uint32_t now_ms = (uint32_t)(esp_timer_get_time()/1000);
-    if(!mesh_airtime_allow(&s_airtime, false, mesh_airtime_estimate_ms(strlen(text)), now_ms, &airtime_wait)){
-        char value[16],json[96];snprintf(value,sizeof(value),"%u",(airtime_wait+999u)/1000u);
-        snprintf(json,sizeof(json),"{\"error\":\"airtime_exhausted\",\"retry_after_s\":%u}",(unsigned)value);
+    /* Airtime: ask the radio task's budget what this payload would wait. */
+    uint32_t airtime_wait = s_airtime_source?s_airtime_source(mesh_airtime_estimate_ms(strlen(text))):0;
+    if(airtime_wait){
+        unsigned wait=(airtime_wait+999u)/1000u;char value[16],json[96];snprintf(value,sizeof(value),"%u",wait);
+        snprintf(json,sizeof(json),"{\"error\":\"airtime_exhausted\",\"retry_after_s\":%u}",wait);
         httpd_resp_set_hdr(r,"Retry-After",value);return send_status_json(r,429,"Too Many Requests",json);
     }
     uint32_t retry_ms=0;
@@ -466,7 +764,7 @@ static void dns_task(void *unused)
 }
 static esp_err_t web_start(void)
 {
-    static const httpd_uri_t uris[]={{.uri="/",.method=HTTP_GET,.handler=index_handler},{.uri="/generate_204",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/hotspot-detect.html",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/connecttest.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/ncsi.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/api/state",.method=HTTP_GET,.handler=state_handler},{.uri="/api/messages",.method=HTTP_GET,.handler=messages_handler},{.uri="/api/send",.method=HTTP_POST,.handler=send_handler},{.uri="/api/setup",.method=HTTP_POST,.handler=setup_handler},{.uri="/api/name",.method=HTTP_POST,.handler=name_handler},{.uri="/api/storage/test",.method=HTTP_GET,.handler=storage_test_status_handler},{.uri="/api/storage/test",.method=HTTP_POST,.handler=storage_test_start_handler},{.uri="/api/logs",.method=HTTP_GET,.handler=logs_handler}};
+    static const httpd_uri_t uris[]={{.uri="/",.method=HTTP_GET,.handler=index_handler},{.uri="/generate_204",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/hotspot-detect.html",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/connecttest.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/ncsi.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/api/state",.method=HTTP_GET,.handler=state_handler},{.uri="/api/neighbours",.method=HTTP_GET,.handler=neighbours_handler},{.uri="/api/messages",.method=HTTP_GET,.handler=messages_handler},{.uri="/api/send",.method=HTTP_POST,.handler=send_handler},{.uri="/api/setup",.method=HTTP_POST,.handler=setup_handler},{.uri="/api/name",.method=HTTP_POST,.handler=name_handler},{.uri="/api/storage/test",.method=HTTP_GET,.handler=storage_test_status_handler},{.uri="/api/storage/test",.method=HTTP_POST,.handler=storage_test_start_handler},{.uri="/api/logs",.method=HTTP_GET,.handler=logs_handler},{.uri="/api/auth",.method=HTTP_GET,.handler=auth_state_handler},{.uri="/api/login/challenge",.method=HTTP_GET,.handler=login_challenge_handler},{.uri="/api/login",.method=HTTP_POST,.handler=login_handler},{.uri="/api/logout",.method=HTTP_POST,.handler=logout_handler},{.uri="/api/users",.method=HTTP_POST,.handler=users_handler},{.uri="/api/users",.method=HTTP_GET,.handler=users_list_handler},{.uri="/api/users/remove",.method=HTTP_POST,.handler=users_remove_handler},{.uri="/api/users/password",.method=HTTP_POST,.handler=users_password_handler}};
     httpd_config_t c=HTTPD_DEFAULT_CONFIG(); c.max_open_sockets=7; c.max_uri_handlers=sizeof(uris)/sizeof(uris[0]); c.lru_purge_enable=true; c.stack_size=9216;
     esp_err_t e=httpd_start(&s_server,&c); if(e!=ESP_OK)return e;
     for(size_t i=0;i<sizeof(uris)/sizeof(uris[0]);++i)if((e=httpd_register_uri_handler(s_server,&uris[i]))!=ESP_OK){ESP_LOGE(TAG,"URI registration failed for %s: %s",uris[i].uri,esp_err_to_name(e));httpd_stop(s_server);s_server=NULL;return e;}
@@ -478,7 +776,6 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
     s_store_events=xQueueCreate(STORE_EVENT_CAPACITY,sizeof(store_event_t));if(!s_store_events)return ESP_ERR_NO_MEM;
     if(xTaskCreate(store_task,"mesh_store",4096,NULL,5,NULL)!=pdPASS)return ESP_ERR_NO_MEM;
     s_boot_id=esp_random();
-    mesh_airtime_init(&s_airtime, esp_timer_get_time());
     esp_err_t e=nvs_flash_init();
     if(e!=ESP_OK){s_boot_state=MESH_BOOT_STORAGE_ERROR;ESP_LOGE(TAG,"NVS init failed; refusing to erase: %s",esp_err_to_name(e));}
     else {
@@ -487,11 +784,12 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
         if(e==ESP_OK){esp_err_t ce=nvs_get_u8(h,"setup_complete",&complete); if(ce==ESP_ERR_NVS_NOT_FOUND)complete=0; else if(ce!=ESP_OK)s_boot_state=MESH_BOOT_STORAGE_ERROR;
             if(complete==1){bool ok=nvs_get_str(h,"node_id",s_node_id,&ni)==ESP_OK&&nvs_get_str(h,"display_name",s_name,&nn)==ESP_OK&&mesh_node_id_numeric_valid(s_node_id);
                 if(ok&&strlen(s_name)>MESH_V3_MAX_NAME_BYTES){name_clamp(s_name);nvs_handle_t w=0;if(nvs_open(NVS_NS,NVS_READWRITE,&w)==ESP_OK){(void)nvs_set_str(w,"display_name",s_name);(void)nvs_commit(w);nvs_close(w);}ESP_LOGW(TAG,"display name shortened to the 20-byte limit");}
-                if(!ok||!name_valid(s_name,strlen(s_name)))s_boot_state=MESH_BOOT_STORAGE_ERROR;else s_boot_state=MESH_BOOT_CONFIGURED;}
+                if(!ok||!name_shape_ok(s_name,strlen(s_name)))s_boot_state=MESH_BOOT_STORAGE_ERROR;else s_boot_state=MESH_BOOT_CONFIGURED;}
             else if(complete==0)s_boot_state=MESH_BOOT_UNCONFIGURED;else s_boot_state=MESH_BOOT_STORAGE_ERROR;
             nvs_close(h);
         } else if(e==ESP_ERR_NVS_NOT_FOUND)s_boot_state=MESH_BOOT_UNCONFIGURED;else s_boot_state=MESH_BOOT_STORAGE_ERROR;
     }
+    auth_load();
     esp_netif_init(); if(esp_event_loop_create_default()!=ESP_OK)return ESP_FAIL; s_ap_netif=esp_netif_create_default_wifi_ap();if(!s_ap_netif)return ESP_FAIL;
     if(s_boot_state!=MESH_BOOT_CONFIGURED){uint8_t offer_dns=1;esp_err_t dns_option=esp_netif_dhcps_option(s_ap_netif,ESP_NETIF_OP_SET,ESP_NETIF_DOMAIN_NAME_SERVER,&offer_dns,sizeof(offer_dns));if(dns_option!=ESP_OK)ESP_LOGW(TAG,"could not offer AP DNS address: %s",esp_err_to_name(dns_option));}
     wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();if((e=esp_wifi_init(&cfg))!=ESP_OK)return e;

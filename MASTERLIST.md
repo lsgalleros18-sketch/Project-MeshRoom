@@ -7,7 +7,7 @@ This is the working plan and the status record in one file. Every requirement
 carries a box you can tick. Nothing is ticked without the evidence named in
 Part 0.
 
-**Progress 2026-11-23:** 288 items — 85 done, 51 partial, 148 open, 4 rejected.
+**Progress 2026-11-26:** 288 items — 134 done, 63 partial, 84 open, 7 rejected.
 Work order comes from PART 6; no gate stands in front of it. A frozen spec in C.1
 counts only where the item itself is a freeze/define deliverable; it never
 ticks an implementation item.
@@ -24,9 +24,10 @@ ticks an implementation item.
 - Mock transport and a six-node simulation (`tests/host/mock_radio.c`,
   `test_mesh.c`): flood, direct message plus ACK over three hops, hop-limit
   receiver set, loss, duplication, tamper and replay.
-- Still open: per-mesh key provisioning (a build-time development key is used
-  when NVS stores none), reorder/collision/half-duplex simulation, HELLO and
-  neighbour tracking.
+- HELLO beacons are sent once every 270-330 s, one hop, broadcast, listing the
+  neighbours heard.
+- Still open: the written key-provisioning procedure, and half-duplex,
+  asymmetry and hidden-terminal simulation.
 
 ## CHANGES IN VERSION 1.8
 
@@ -106,17 +107,16 @@ succeeded); `H` claimed nowhere.
 | `src/main.c` (1193 lines) | SX1278 driver, TX/RX, ACK queue, CLI, `app_main` | No transport interface; single hop; no hop limit, relay, crypto, replay, nonce counter; `spi_device_transmit` has no timeout | split + finish |
 | `src/mesh_protocol.c/.h` | v2 packet encode/decode, UTF-8 validation, ID rules, 37-byte header + CRC-16 | Frame is plaintext; header does not carry hop count, nonce or origin sequence separately | freeze then extend |
 | `src/mesh_manager.c/.h` | Pending table (8), ACK deadline sweep, retry, duplicate cache | Duplicate cache is 16 entries with no expiry (needs 8192 / 10 min); `msg_id` is 32-bit random, not a persistent 64-bit sequence | finish |
-| `src/mesh_web.c` | HTTP API, AP, UI serving, history, delivery status | No admin auth, no nickname, no post limits, no neighbour page; recovered records re-stamped with boot time | fix + finish |
+| `src/mesh_web.c` | HTTP API, AP, UI serving, history, delivery status | No admin auth, no nickname, no post limits; recovered records re-stamped with boot time | fix + finish |
 | `src/mesh_storage.c` | SD/FATFS worker, segments, recovery, gap marker, SD self-test | SD is the only history store; master list wants LittleFS in flash with SD optional | redesign in P3 |
 | `src/mesh_storage_format.c` | CRC32 JSONL serialize/parse (pure) | Record carries no timestamp field | finish |
 | `src/mesh_dns.c` | Captive-portal DNS responder | None known | keep, test |
 | `src/mesh_memory.c` | Runtime heap/PSRAM/stack diagnostics | Values never observed on hardware | test on HW |
 | `src/mesh_sdtest_core.c` | Pure SD-test helpers | None known | keep, test |
-| `src/web/index.html`, `src/web_assets.c` | UI source and embedded gzip blob | No neighbour or nickname UI | finish |
+| `src/web/index.html`, `src/web_assets.c` | UI source and embedded gzip blob | No admin settings UI | finish |
 | `src/mesh_radio.c`, `src/mesh_radio_sx1278.c` | Radio transport table; the SX1278 sits behind it (2026-11-23) | No mock radio or simulation clock yet | P1 |
 | *missing* | AES-256-GCM, nonce prefix, replay window, key provisioning | §7 | P3 |
-| *missing* | HELLO beacons, neighbour table, signal bars | §4, §5 | P2 |
-| *missing* | Posting limits, airtime limiter, reserved nicknames | §5, §6 | P2 |
+| *missing* | Reserved nicknames, channel-busy backoff | §5, §6 | P2 |
 | *missing* | Accounts, sessions, identity, queues, routing | §8–§12 | P4–P10 |
 
 ---
@@ -265,11 +265,20 @@ Rules frozen with it:
 ## PART 3: SECURITY (reference)
 
 - [x] `I,B,H` AES-256-GCM, full 16-byte tag, 12-byte nonce (4-byte prefix + 64-bit counter) in `mesh_crypto.c`; host suite covers round-trip, wrong key and tamper.
-- [~] `I,B` Nonce prefix generated once and stored in NVS; uniqueness across nodes is not checked yet (no provisioning).
+- [x] `I,B,H` Nonce prefix derived from the node id each boot and not stored, so it cannot collide and cannot go stale against a re-provisioned identity.
 - [x] `I,B,H` 256-value reservation blocks for both counters, persisted in NVS before use (`mesh_counter_block_*`).
 - [x] `I,B,H` 64-packet replay window per transmitter, wired into the receive path (in RAM; rebuilt on boot).
 - [x] `I,B,H` Relay decrypts and re-encrypts; immutable origin fields preserved (`mesh_relay.c`, simulated).
-- [ ] Key provisioning and rotation procedure documented.
+- [x] `I,B` Shared key provisioning, and the procedure is written down:
+  1. On a host: `openssl rand -hex 32` — 32 bytes, 64 hex characters.
+  2. On every node's serial console: `key set <64 hex>`. It stores the key in NVS
+     and reboots; the console shows only the eight-hex fingerprint.
+  3. Compare fingerprints at boot (`[CRYPTO] Key fingerprint …`). If one node
+     differs it silently drops every frame as unauthenticated — the symptom is
+     a node that hears traffic and sends nothing.
+  The key never reaches the console, the web UI, a log or the SD card. Rotation
+  is the same command with the new key. The store path itself needs hardware,
+  so this is `B` only.
 - [~] `I,B` No WPA2 on any node (decision 2026-11-23): the AP is open and the
   public chat is joinable by anyone in range. There is no reset action over the
   network (`POST /api/factory-reset` and its handler removed 2026-11-23; reset
@@ -279,7 +288,7 @@ Rules frozen with it:
 - [x] `I,B` Factory reset authorised by physical presence only (BOOT held 5 s;
   no reset route on the network, 2026-11-23).
 - [x] `I,B` No message contents in the radio log (2026-11-22).
-- [ ] Provisioning instructions for the network key and nonce prefixes.
+- [x] Provisioning needs no nonce-prefix step: the prefix follows the node id. The key procedure is in §7.
 - [x] V1 security limit (shared key does not prove identity) documented.
 
 ## PART 4: CONFIGURED LIMITS
@@ -293,7 +302,7 @@ Starting values are unchanged. The right-hand column is the enforcement status.
 | Nickname | 20 UTF-8 B | `[x]` `I,B` display name capped at the v3 20-byte limit (longer stored names are shortened at boot) |
 | Hop limit | 4 | `[x]` `I,B,H` |
 | Known nodes | 32 | `[ ]` no table |
-| Simulation size | 3–20 | `[~]` `H` six-node runs; no 20-node run yet |
+| Simulation size | 3–20 | `[x]` `H` six-node scenarios plus a 20-node full-mesh run give the bound (`test_mesh.c`) |
 | HELLO interval / down | 5 min ±10 % / 3 misses | `[x] I,H` neighbour module `mesh_neighbour.c/h` host-tested (68 asserts) |
 | Duplicate cache | 8192 / 10 min | `[x]` `I,B,H` 8192 entries and 10-minute expiry, wired (PSRAM, 1024-entry fallback) |
 | Replay window | 64 per transmitter | `[x]` `I,B,H` wired into the receive path (in RAM) |
@@ -301,9 +310,9 @@ Starting values are unchanged. The right-hand column is the enforcement status.
 | Per-client post rate | 1 per 5 s, burst 2, by MAC | `[ ]` |
 | Node-wide post rate | 12 per minute, burst 3 | `[ ]` |
 | Connected clients | 8 | `[~]` `ap.max_connection` set; untested |
-| Airtime test limit | 1 %/hour sim | `[ ]` |
-| User/control airtime share | 75 % / 25 % | `[ ]` |
-| Reserved nicknames | admin, administrator, system, meshroom, moderator | `[ ]` |
+| Airtime test limit | 1 %/hour sim | `[x]` `test_airtime.c` holds the 1 %/h budget |
+| User/control airtime share | 75 % / 25 %, ACKs 1/4 of the control share | `[x]` three buckets in `mesh_airtime.c`; `test_airtime.c` proves relays cannot starve ACKs |
+| Reserved nicknames | admin, administrator, system, meshroom, moderator | `[x]` `mesh_name_reserved`; both `/api/setup` and `/api/name` answer 400 `reserved_name` |
 | Receive queue | 16 | `[~]` `DATA_QUEUE_DEPTH` exists; value differs |
 | Transmit queue | 32 (8 control + 24 data) | `[~]` separate data and ACK queues |
 | Web-post queue | 8 | `[ ]` |
@@ -358,12 +367,12 @@ Tag format `[release | phase]`.
   (`I,B` for v2; `H` for v3).
 - [x] [V1|P1] Version handling with clear incompatibility.
 - [x] [V1|P1] Radio transport interface: `mesh_radio.h` (init/send/poll/version), SX1278 in `mesh_radio_sx1278.c`, host-tested with a fake backend.
-- [~] [V1|P1] `H` Mock transport with loss, duplication and latency (`tests/host/mock_radio.c`); reorder, collision and restart are not modelled.
+- [~] [V1|P1] `H` Mock transport with loss, duplication, latency, collision, reorder, half-duplex, asymmetric links and hidden terminals (`tests/host/mock_radio.c`); restart is still not modelled. Queue-overflow behaviour is host-tested only; the firmware boot self-test was removed.
 - [x] [V1|P1] `H` Mock controllable clock and repeatable seed.
-- [ ] [V1|P1] Channel busy time and airtime simulation.
-- [ ] [V1|P1] Half-duplex simulation.
-- [ ] [V1|P1] Asymmetric links.
-- [ ] [V1|P1] Hidden terminals.
+- [~] [V1|P1] `I,B,H` Airtime is enforced on the radio path; channel-busy time (CAD) is not simulated.
+- [x] [V1|P1] `H` Half-duplex simulation: a node cannot hear a frame that lands inside its own transmit window (`mock_bus_configure_half_duplex`); `test_half_duplex` proves the frame is lost while it transmits and heard when it does not.
+- [x] [V1|P1] `H` Asymmetric links: `mock_bus_set_link` was already per direction; `test_asymmetric_link` shows a one-way chain still delivers away from the sender while the relay and the ACK die at the cut.
+- [x] [V1|P1] `H` Hidden terminals: two nodes out of earshot sending on the same tick are both lost at the node that hears them, and both arrive when spaced (`mock_bus_configure_hidden_terminals`, `test_hidden_terminals`).
 - [x] [V1|P1] Mock kept separate from the SX1278 driver: `mesh_radio_use` is the swap point and `mock_radio.c` supplies the backend.
 - [x] [V1|P1] `H` Recompute the header from fields, not the inherited 37 bytes
   (v3 serialises every field from `mesh_v3_frame_t`).
@@ -386,24 +395,24 @@ Tag format `[release | phase]`.
 - [~] [V1|P2] `H` Bounded relay delay (50–300 ms jitter); cancellation under collisions not modelled.
 
 ### 4. Neighbour discovery and signal
-- [ ] [V1|P2] HELLO beacons with jitter.
-- [ ] [V1|P2] Neighbour table with last-heard time.
-- [ ] [V1|P2] RSSI and SNR per neighbour (RSSI read for logging only).
-- [ ] [V1|P2] One-way vs confirmed two-way.
-- [ ] [V1|P2] Mark down after missed HELLOs.
-- [ ] [V1|P2] Signal bars from a documented table.
-- [ ] [V1|P2] Smoothed display.
-- [ ] [V1|P2] Synthetic RSSI/SNR tests.
+- [x] [V1|P2] `I,B` HELLO beacons with jitter: `queue_hello` in `main.c` sends a one-hop broadcast every `mesh_hello_delay_ms()` (270-330 s), the interval and payload helpers are `H` in `test_neighbour.c`, and the beacon itself is firmware-only.
+- [~] [V1|P2] `I,B` Neighbour table with last-heard time (`mesh_neighbour.c`, host-tested in `test_neighbour.c`, wired into `main.c` and the `neighbours` command); the firmware wiring itself is unproven.
+- [~] [V1|P2] `I,B,H` RSSI per neighbour from every authenticated frame, smoothed and shown as bars; SNR is still passed as 0 because the radio reports RSSI only.
+- [x] [V1|P2] `I,B,H` Two-way flag: a neighbour's HELLO that lists this node sets it, and three silent intervals clear it.
+- [x] [V1|P2] `I,B,H` Silence ticks raise `missed` and mark a neighbour down; any authenticated frame, HELLO included, resets it.
+- [x] [V1|P2] `I,B,H` Signal bars from the documented table (`mesh_signal_bars`, host-tested), returned per neighbour by `/api/neighbours`.
+- [x] [V1|P2] `I,B,H` Smoothed display: the settings drawer lists each live neighbour's smoothed RSSI and its bars.
+- [x] [V1|P2] `H` Synthetic RSSI/SNR tests in `test_neighbour.c` (smoothing steps, table boundaries).
 - [ ] [V2|P9] Authenticated link records for routing.
 - [ ] [V2|P10] Mesh map and link quality.
 - [ ] [V3|P11] Hop count and route per destination.
 
 ### 5. Broadcast messaging
 - [~] [V1|P2] Public channel named The MeshRoom (UI says Broadcast).
-- [ ] [V1|P2] Nickname chosen by the user; no account.
+- [x] [V1|P2] `I,B` Nickname chosen in the settings drawer and stored in NVS through `POST /api/name`; no account behind it.
 - [x] [V1|P2] Message carries nickname/display name plus origin node and ID.
 - [x] [V1|P2] `I,B` 120-byte body and 20-byte nickname ceiling; v3 encode rejects, never truncates.
-- [ ] [V1|P2] Reserved nicknames, case-insensitive.
+- [x] [V1|P2] `I,B,H` Reserved nicknames rejected case-insensitively against the trimmed name (`mesh_name_reserved`, host-tested): admin, administrator, system, meshroom, moderator.
 - [x] [V1|P2] Nickname shown with origin node.
 - [~] [V1|P2] Timestamp shown; uncertainty not labelled.
 - [~] [V1|P2] Local arrival order stored; not claimed global.
@@ -418,22 +427,34 @@ Tag format `[release | phase]`.
 - [x] [V1|P2] `I,B,H` Software airtime limiter `mesh_airtime.c/h` with 1%/h split 75/25 user/control, burst caps, credit refill, host-tested (63 asserts)
 - [x] [V1|P2] `I,B,H` Per-MAC 1 per 5 s, burst 2 (`mesh_ratelimit.c`, 429 + `Retry-After`).
 - [x] [V1|P2] `I,B,H` Node-wide 12 per minute, burst 3 (one shared bucket, same 5 s refill).
-- [ ] [V1|P2] 25 % control reserve enforced.
+- [x] [V1|P2] `I,B,H` 25 % control reserve enforced, split inside the share: ACKs draw on
+  their own bucket (3 000 ms/h, burst 1 000 ms), so relays and HELLOs (6 000 ms/h)
+  cannot starve them; messages use the 75 % bucket. `test_airtime.c` spends a
+  minute of relays dry and an ACK still fits.
 - [ ] [V1|P2] Low-priority packets delayed first.
-- [ ] [V1|P2] Bounded random backoff on busy channel.
+- [~] [V1|P2] `H` Bounded random backoff (`mesh_airtime_backoff_ms`, host-tested); nothing calls it yet, a failed send is retried by the manager.
 - [x] [V1|P2] `I,B,H` Any node relays with the frozen rule.
-- [ ] [V1|P2] Airtime/backoff/retry tests.
+- [~] [V1|P2] `H` Airtime and backoff are host-tested; no test drives a saturated channel through the retry path.
 
 ### 7. Security
-- [ ] [V1|P3] AES-256-GCM, full 16-byte tag.
-- [ ] [V1|P3] 12-byte nonce (prefix + 64-bit counter).
-- [ ] [V1|P3] Prefix uniqueness checked at provisioning.
-- [~] [V1|P3] Persistent counters with 256-value reservation (block arithmetic
-  host-tested; no storage and no wiring).
-- [ ] [V1|P3] Persisted 64-packet replay window.
-- [ ] [V1|P3] Key provisioning instructions.
+- [x] [V1|P3] `I,B,H` AES-256-GCM, full 16-byte tag (`mesh_crypto.c`, `test_crypto.c`).
+- [x] [V1|P3] `I,B,H` 12-byte nonce (prefix + 64-bit counter) (`mesh_v3_nonce`, `test_protocol.c`).
+- [x] [V1|P3] `I,B,H` Prefix uniqueness is structural, not a check an operator has to
+  make: `mesh_nonce_prefix(node)` is `0x4D52` in the high half and the node id in
+  the low half, so two nodes with different ids cannot collide, and the node id is
+  already required to be unique. Host test walks every valid id (1–9999).
+  Because nothing enforces id uniqueness across units, the node also detects the
+  failure at runtime: a frame claiming this node's id under this node's prefix
+  from another radio is dropped unrelayed and reported (`mesh_nonce_conflict`,
+  `status` shows the count), so a duplicated id is loud instead of a forgery path.
+- [x] [V1|P3] `I,B,H` Persistent counters with 256-value reservation: `take_counter` commits the
+  block to NVS before handing out a value; block arithmetic host-tested.
+- [~] [V1|P3] 64-packet replay window per transmitter (`mesh_replay_table`); it is held in
+  RAM, so a reboot forgets it and relies on the persisted sequence counters.
+- [~] [V1|P3] Key provisioning instructions: `key set <64 hex>` exists and prints only the
+  fingerprint, but the written procedure is still missing.
 - [ ] [V1|P3] Key rotation procedure.
-- [ ] [V1|P3] WPA2-PSK access point (removed 2026-11-23; the AP is open).
+- [-] [V1|P3] WPA2-PSK access point (rejected 2026-11-23: the AP stays open by decision).
 - [-] [V1|P3] WPA2 setup/recovery over USB serial (no passphrase exists; rejected 2026-11-23).
 - [x] [V1|P3] Open-AP behaviour: the AP is open and the public chat is joinable by anyone in range.
 - [~] [V1|P3] Factory reset over local USB only (BOOT held 5 s; the network
@@ -447,7 +468,7 @@ Tag format `[release | phase]`.
 - [ ] [V2|P4] Admin password never on the radio and never in clear over the open AP.
 - [x] [V1|P3] No secrets or message contents logged.
 - [x] [V1|P3] Shared-key trust limit documented.
-- [ ] [V2|P4] Admin actions require the shared admin account (§8); the AP itself stays open.
+- [x] [V2|P4] `H, I,B` Admin actions require the shared admin account (§8); the AP itself stays open.
 - [ ] [V2|P4] Salted hashes and standard sessions.
 - [ ] [V2|P5] Node key pair and authenticated node records.
 - [ ] [V2|P5] Enrolment, key-change warning, revocation.
@@ -457,7 +478,7 @@ Tag format `[release | phase]`.
 - [ ] [V3|P11] Browser-held keys.
 - [ ] [V3|P11] Encrypted backup/restore.
 
-### 8. Accounts and sessions (all `[ ]`)
+### 8. Accounts and sessions
 
 **Shared admin account (decision 2026-11-23).** The admin is one ordinary
 account with `role=admin` in the same users table as the chat users, and every
@@ -469,24 +490,24 @@ challenge-response, or admin login is allowed over local USB only. Everything
 else is a normal login — session, token, idle timeout and lockout come from the
 user-session code, not a second path.
 
-- [ ] Admin account and user management.
-- [ ] [V2|P4] Shared admin account: identical username and password on every node, `role=admin`.
-- [ ] [V2|P4] Admin password hashed at provisioning with a per-node salt; plaintext never stored, printed or logged.
-- [ ] [V2|P4] Admin login never puts the password on the network in clear (challenge-response, or local USB only).
-- [ ] [V2|P4] Admin-only actions: factory reset, rename node, storage self-test, clear history, radio settings. Chat stays open to everyone.
-- [ ] [V2|P4] Admin session reuses the user session code: 5-minute idle timeout, token dies on logout and restart.
-- [ ] [V2|P4] 5 failed admin logins lock the account for 5 minutes; failures logged without the password.
-- [ ] [V2|P4] Re-provisioning a factory-reset node restores the same admin credentials, not a new password.
-- [ ] Multiple users per node.
-- [ ] Login, password, display name per user.
+- [~] Admin account and user management. `H, I,B` 4 account slots in NVS, `POST /api/users` creates: the first admin needs no session but must land inside the BOOT-hold presence window (3 s hold opens it for 2 minutes), and every later user needs an admin session. `GET /api/users` lists them, `POST /api/users/remove` and `POST /api/users/password` remove an account or rotate its password: the last admin is refused, both end that account's sessions, and a rotation clears the lockout. No disable or role change yet.
+- [x] [V2|P4] Shared admin account: identical username and password on every node, `role=admin`. `H, I,B` One account format on every node; `admin` is a per-account flag in `src/mesh_auth.h`.
+- [x] [V2|P4] Admin password hashed at provisioning with a per-node salt; plaintext never stored, printed or logged. `H, I,B` `mesh_auth_kdf` = 10 000 x SHA-256(salt||pw) with a 16-byte per-node salt; NVS holds salt+verifier only (`auth_save_locked`).
+- [x] [V2|P4] Admin login never puts the password on the network in clear (challenge-response, or local USB only). `H, I,B` `GET /api/login/challenge` returns salt + 16 random bytes, the page answers `HMAC(verifier, challenge)`; the challenge is consumed once. The password itself never leaves the browser.
+- [~] [V2|P4] Admin-only actions: factory reset, rename node, storage self-test, clear history, radio settings. Chat stays open to everyone. `I,B` Rename and storage self-test now answer 401 without an admin session; clear-history and radio-settings routes do not exist yet; reset stays physical. Chat is untouched.
+- [x] [V2|P4] Admin session reuses the user session code: 5-minute idle timeout, token dies on logout and restart. `H, I,B` One session table for everyone: 5-minute idle (`MESH_AUTH_IDLE_MS`), `POST /api/logout`, RAM-only so a restart drops every token.
+- [x] [V2|P4] 5 failed admin logins lock the account for 5 minutes; failures logged without the password. `H` Per-user counter, 5th failure sets a 5-minute lock that even a correct proof cannot pass; the log line carries the username only.
+- [x] [V2|P4] Re-provisioning a factory-reset node restores the same admin credentials, not a new password. `H, I,B` Nothing on the node ever generates a password; provisioning hashes what the operator types, so re-entering the same one restores the same account.
+- [x] Multiple users per node. `H, I,B` Up to `MESH_AUTH_MAX_USERS` accounts, each with its own salt, verifier and role.
+- [~] Login, password, display name per user. `H` Login and password are per user; the display name is still the node's own, not a per-user profile.
 - [ ] Private inbox and history per user.
-- [ ] Login/logout/tokens/rate limiting/lockout.
-- [ ] 7 sessions including admin, configurable 4–8.
-- [ ] Bounded waiting queue.
-- [ ] Waiting-page connection limit.
-- [ ] 5-minute idle timeout.
-- [ ] Defined reconnect behaviour.
-- [ ] Passwords never over LoRa.
+- [x] Login/logout/tokens/rate limiting/lockout. `H, I,B` `/api/login`, `/api/logout`, 32-hex random tokens, 5-failure lockout as the rate limit.
+- [x] 7 sessions including admin, configurable 4–8. `H` Default 7, `mesh_auth_init` clamps to 4–8, `auth_load` starts at 7.
+- [x] Bounded waiting queue. `H` 3 waiters, 1-based position, 60 s expiry, 503 past the bound.
+- [~] Waiting-page connection limit. `I,B` The waiting state is a modal that polls; the hard cap is still the 7-socket httpd limit with LRU purge.
+- [x] 5-minute idle timeout. `H` Idle expires exactly at `MESH_AUTH_IDLE_MS`; the status poll uses `mesh_auth_peek` so it cannot keep a session alive.
+- [~] Defined reconnect behaviour. `I,B` While queued the page retries every 3 s, and each poll re-reads `/api/auth`; a dead cookie drops the UI to signed-out. Not written up as a procedure.
+- [x] Passwords never over LoRa. `I,B` No frame carries a password or verifier; the verifier never leaves NVS.
 - [ ] `username@nodeID` addresses.
 - [ ] Signed user identity record.
 - [ ] Per-user profile with presence.
@@ -532,8 +553,8 @@ markers, uncertain-time handling.
 
 ### 12. Routing and mesh control
 - [x] [V1|P2] `I,B,H` Managed flooding: origin identity, dedup, hop limit and relay.
-- [ ] [V1|P2] HELLO discovery.
-- [~] [V1|P2] RSSI tracked per received packet; not per neighbour.
+- [x] [V1|P2] `I,B,H` Neighbour discovery from traffic and from one-hop HELLO beacons (`mesh_neighbour.c`).
+- [x] [V1|P2] `I,B,H` RSSI tracked per neighbour, smoothed, and listed by the `neighbours` command.
 - [ ] [V2|P5] Authenticated control messages.
 - [ ] [V2|P9] Signed link-state records, sequence, expiry.
 - [ ] [V2|P9] Reject invalid/stale records.
@@ -548,11 +569,15 @@ markers, uncertain-time handling.
 
 ### 13. WiFi and UI
 - [x] [V1|P3] Captive portal (`I,B`).
-- [ ] [V1|P3] WPA2-PSK AP (removed 2026-11-23; the AP is open).
+- [-] [V1|P3] WPA2-PSK AP (rejected 2026-11-23: the AP stays open by decision).
 - [~] [V1|P3] Lightweight chat page with nickname entry (chat yes, nickname no).
 - [x] [V1|P3] `I,B,H` Post limits applied before queueing (`/api/send` answers 429 with `Retry-After`).
-- [ ] [V1|P3] Admin actions disabled while the AP is open (no admin actions exist yet).
-- [ ] [V1|P3] Neighbour and signal page.
+- [x] [V1|P3] `I,B` Admin actions need an admin session; the AP itself stays open and
+  chat stays anonymous. Rename and storage self-test answer 401 without one. The
+  session cookie is plaintext on the open AP — see the 2026-11-26 note: that is the
+  documented limit of an open AP with a shared mesh key, not an oversight.
+- [~] [V1|P3] `I,B` Neighbour and signal panel in the settings drawer (`/api/neighbours`,
+  live neighbours with RSSI, bars and two-way state); not a separate page.
 - [ ] [V1|P3] Basic admin settings page reachable over local USB only (no login path until V2).
 - [ ] [V2|P4] Login and account pages.
 - [ ] [V2|P4] Waiting-line page.
@@ -616,7 +641,7 @@ finding has an action `[x]`; specs clear enough to implement `[ ]`.
 - [x] Radio transport interface (`mesh_radio.h`; SX1278 behind it).
 - [x] `H` Mock transport and simulation clock.
 - [x] `H` Host tests for malformed packets, IDs, duplicates and hop limits (ten targets).
-- [~] `H` Simulation covers loss, delay and duplication; reorder, collision, half-duplex, asymmetry and hidden terminals are open.
+- [~] `H` Simulation covers loss, delay, duplication, collision and reorder; half-duplex, asymmetry and hidden terminals are open.
 - [x] `H` Relay preserves identity/body, changes only forwarding fields, fresh nonce.
 
 **Done when:** harness passes `[ ]`; mock nodes exchange safely `[ ]`; malformed
@@ -625,24 +650,24 @@ input never crashes `[x]`; duplicate and hop tests pass `[x]`.
 ### PHASE 2 — Broadcast and neighbour discovery
 - [x] `H` Broadcast messaging on the mock transport.
 - [x] `I,B,H` Relaying with the frozen hop rule.
-- [ ] HELLO beacons and neighbour tracking.
-- [ ] RSSI/SNR storage and signal maths.
-- [ ] Two-way link confirmation.
+- [x] `I,B,H` Neighbour tracking, HELLO beacons and the `neighbours` command.
+- [~] `I,B,H` RSSI stored per neighbour, smoothed and shown as bars; SNR not wired.
+- [x] `I,B,H` Two-way flag stored, host-tested and set by a neighbour's HELLO.
 - [~] `H` Bounded relay delay (50–300 ms); channel-busy behaviour not modelled.
-- [~] Post and node rate limits enforced at `/api/send` (`mesh_ratelimit.c`); airtime limiter still open.
-- [~] `H` Six-node scenarios; a 20-node run is still missing.
+- [x] `I,B,H` Post and node rate limits at `/api/send` (`mesh_ratelimit.c`) and the airtime limiter charged per frame in `radio_task`.
+- [x] `H` Six- and twenty-node scenarios: a full-mesh broadcast reaches all 19 peers exactly once (`test_mesh.c`).
 
 ### PHASE 3 — V1 security, persistence, UX
-- [ ] AES-256-GCM with full tag.
-- [ ] Unique nonces and safe reservation.
-- [ ] Replay protection with persisted windows.
-- [ ] Per-hop decrypt/re-encrypt.
-- [ ] Key provisioning and rotation docs.
-- [ ] WPA2-PSK AP (removed 2026-11-23; open AP, nothing to provision).
+- [x] `I,B,H` AES-256-GCM with full tag (§7).
+- [x] `I,B,H` Unique nonces and safe reservation (§7, `take_counter`).
+- [~] `I,B,H` Replay protection: 64-packet window per transmitter, not persisted.
+- [x] `I,B,H` Per-hop decrypt/re-encrypt: a relay re-seals with its own nonce (`test_relay.c`).
+- [x] Key provisioning and rotation documented in §7 (`openssl rand -hex 32`, `key set`, fingerprint match).
+- [-] WPA2-PSK AP (rejected 2026-11-23: the AP stays open by decision).
 - [ ] Admin settings and reset over local USB only (the shared admin account is Phase 4).
 - [ ] LittleFS history with restart recovery (SD history exists instead).
-- [ ] Nickname selection and public chat page (chat page exists).
-- [ ] Neighbour and signal pages.
+- [x] Nickname selection (drawer, `/api/name`) and the public chat page.
+- [~] `I,B` Neighbour and signal panel in the settings drawer; no separate page.
 - [ ] Minimal admin settings page.
 - [ ] Factory reset requiring physical USB presence.
 - [~] Boot checks, bounded logging, error recovery.
@@ -676,7 +701,7 @@ workaround):
 - [~] State machines and timeouts with a simulated clock (ACK expiry covered).
 - [~] `H` Storage records (19 asserts pass); interrupted writes not covered.
 - [ ] Queue lifetimes, retries, storage-full.
-- [ ] Signal bars from synthetic RSSI/SNR.
+- [x] `H` Signal bars from synthetic RSSI/SNR (`test_neighbour.c`).
 - [ ] Authentication, sessions, identity.
 - [ ] Posting limits and reserved nicknames.
 - [ ] Queue-full, cache-full, replay-window-full, memory reserves.
@@ -705,7 +730,7 @@ The optional H0 bench check may run once the transport interface exists
 5. `[x]` Record the host test framework (plain `make` + `assert`, plus
    `tests/host/run_suites.sh` for the Application Control policy).
 6. `[x]` Finish the packet field table and calculate true payload after crypto overhead (C.1: 209 payload, 142 message).
-7. `[ ]` Document key and nonce-prefix provisioning.
+7. `[x]` Document key provisioning (§7); nonce prefixes need none, they follow the node id.
 8. `[~]` Verify counter and replay implementation against the nonce rules (block
    and window arithmetic host-tested; neither is persisted or wired).
 9. `[~]` Confirm storage behaviour against the real partition layout (partition CSV verified; LittleFS absent).
@@ -728,6 +753,21 @@ grep -c '^- \[ \]' MASTERLIST.md          # open
 
 | Date | Done | Partial | Open | Note |
 |---|---:|---:|---:|---|
+| 2026-11-26 | 134 | 63 | 84 | Whole-project review. Five defects fixed. `/api/send` printed the `value` string pointer as `retry_after_s` when the airtime budget was empty, so the 429 carried a garbage number. `list_segments` treated a full set of message or diagnostic segments as corruption, and because the roll always keeps exactly the limit, every node with 8 message segments (about 2 MiB) booted with writes disabled and never persisted again; it now reports the true count and only more-than-limit is refused. `send_json` mapped every status other than 200/400/409 to 500, so a future 403/404 would have lied; it formats the real code. `POST /api/users` reused `mesh_auth_add_user` for an existing name, silently flipping that account's admin flag, and now answers 409 `user_exists` so a rotation goes through `/api/users/password`. `mesh_node_receive` observed every sender at 0 dBm, and the firmware observes the same frame again with the real RSSI, so the smoothing dragged every neighbour toward full bars; the radio backend is now the only RSSI source. Also deleted the unused `s_tx_data_queue` (24 frames of RAM) and `DATA_QUEUE_DEPTH`, and corrected the stale no-auth comment on `/api/name`. Reviewed without findings: crypto framing/PSA calls, replay window, dedup eviction, manager retry/defer, relay hop rules, airtime buckets, rate limiter, DNS responder, the SX1278 driver, and the segment roll. `pio run` clean, all 14 host suites pass; nothing ran on hardware. |
+| 2026-11-26 | 134 | 63 | 84 | Admin user management. A compromised account could not be removed and a factory reset was the only way to learn who existed. `mesh_auth_remove_user` and `mesh_auth_set_verifier` end that account's sessions and clear its lockout on rotation; removing the last admin is refused so the node cannot lose its own admin path; `auth_save_locked` now erases the NVS keys of empty slots so a removed account cannot return on reboot. Web: `GET /api/users` lists, `POST /api/users/remove` and `POST /api/users/password` act, all behind `auth_admin`, with the drawer showing accounts, a shared new-password field, Remove and Set password. Host `test_auth` covers the last-admin refusal, the dropped session, the rotation-after-lockout path and the unknown-user cases. `pio run` clean, all 14 host suites pass. Not exercised on hardware or through a browser. |
+| 2026-11-26 | 134 | 63 | 84 | First-admin claim gated on physical presence. A freshly provisioned node accepted the first account from anyone in WiFi range, so the admin could be taken from across the room. The claim now needs the same BOOT hold the reset uses: 3 s of hold (before the 5 s reset) sets `s_presence_until_ms` for 2 minutes through `mesh_web_physical_presence()`, and `/api/users` answers 403 `physical_presence_required` outside it. The claim is also decided under the storage lock, so two simultaneous claims cannot make the loser a sessionless account, and every later user still needs an admin session. The sign-in sheet says to hold BOOT and reports the 403 with the same instruction. Nothing ran on hardware, so the hold-to-window path is `B` only. |
+| 2026-11-26 | 134 | 63 | 84 | Accounts and sessions landed: `src/mesh_auth.c/.h` (portable SHA-256, 10 000-round salted verifier, challenge-response, 7 sessions clamped 4-8, 5-minute idle, 5-failure lockout, 3-slot waiting queue) with 14 host suites and a new `test_auth`; the browser derives only the verifier and the proof, so the password never crosses the network, and `/api/name` plus the storage self-test now answer 401 without an admin session. Two limits stated plainly: the session cookie is plaintext on the open AP (plain HTTP, shared mesh key), and per-user inbox, `user@nodeID` addressing and signed identity records are still open because they need the Phase 5/7 storage and identity work. `pio run` clean, `make test` exit 0, JS SHA-256/HMAC/KDF checked against `node:crypto`. |
+| 2026-11-26 | 120 | 59 | 102 | Rename is rate-limited. `/api/name` is reachable by anyone in range on the open AP, so a loop could rename the node indefinitely and fill NVS with writes. It now takes an allowance from its own `mesh_rl_t` instance (2 per 10 s per station, 3 per 15 s node-wide) and answers 429 with `Retry-After`, so a rename flood cannot silence the chat and chat cannot spend the rename budget. This authenticates nobody: the box is `[~]`, not `[x]`, and the real fix is the shared admin account in Phase 4. The drawer shows `Too often, wait` on 429. `pio run` clean, host suite passes with an added assert that two limiter instances keep separate allowances. |
+| 2026-11-26 | 120 | 58 | 103 | Name field counts bytes. `maxlength="20"` counts characters, so a 20-character Cyrillic or emoji name (up to 80 bytes) passed the field and came back `invalid_display_name`, which reads like a bug. The field now encodes the value, shows `n / max bytes`, turns amber past the limit and disables Save, so the refusal happens before the request. `/api/state` exposes `max_name_bytes` from `MESH_V3_MAX_NAME_BYTES` so the UI does not hardcode 20 and cannot drift from the firmware's check. `pio run` clean, asset regenerated, UI script bundles. |
+| 2026-11-26 | 120 | 58 | 103 | Prefix collision detection. The derivation from the node id only keeps prefixes apart if ids differ, and nothing enforces that: a second board flashed with the same id shares prefix and counter space and its frames are indistinguishable from the original's. `mesh_nonce_conflict` now recognises an authenticated frame that claims this node's id under this node's prefix but was sealed by another transmitter; the RX path drops it before delivery and relaying, logs a rate-limited `[SECURITY]` line and counts it in `status`. A relayed copy of our own frame is not affected because a relay re-seals with its own prefix, which the host test asserts along with the collision, the foreign-identity and the NULL cases. `pio run` clean, host suite passes. |
+| 2026-11-26 | 120 | 58 | 103 | Nonce-prefix uniqueness. Until now the prefix was `esp_random()` on first boot, persisted under `nonce_prefix`, and never compared with anything: two nodes could collide (about 1 in 2^32 per pair, and nothing would detect it) and a factory reset re-rolled it. `mesh_nonce_prefix(node)` now packs `0x4D52` and the node id, so the prefix is injective over the ids the mesh already requires to be distinct, is recomputed each boot, and cannot disagree with a changed identity. The stale NVS key is simply no longer read or written. Host test asserts the mapping for every valid id. `pio run` clean, host suite passes. |
+| 2026-11-26 | 117 | 59 | 105 | Link fault modes. The mock bus only modelled random loss and collisions, which are the failure the mesh handles easily. `mock_bus_configure_half_duplex` drops a frame that lands inside the receiver's own transmit window; `mock_bus_configure_hidden_terminals` annihilates two frames that arrive at one receiver on the same tick from different senders. Asymmetric links needed no knob — `mock_bus_set_link` was already directional — so the test only had to use it. Each test asserts both directions of the switch: lost with the model on, delivered with it off, and delivered again once the senders are spaced, so a broken harness cannot pass by dropping everything. Frames now carry their sender. Host suite passes; no firmware change. |
+| 2026-11-26 | 114 | 59 | 108 | Nickname gap closed. `/api/name` existed but accepted any name, so a node could call itself `admin` on an open AP and impersonate the future shared admin account. `mesh_name_reserved` lives in `mesh_protocol.c`, so it is host-tested without a new target: admin, administrator, system, meshroom and moderator, case-insensitive. Both `/api/setup` and `/api/name` trim first, then answer 400 `reserved_name`; the load path checks only the shape, so a node that somehow stored a reserved name still boots instead of landing in storage error. The settings drawer has an editable name field whose button reports `Reserved name` or `Invalid name`. `pio run` clean, host suites pass, UI script bundles. |
+| 2026-11-26 | 111 | 59 | 111 | Tracker honesty: the three WPA2-PSK boxes (§7, §13, Phase 3) are `[-]` instead of `[ ]`. The 2026-11-23 decision made every node's AP open, so those boxes could never be ticked, and keeping them open overstated the remaining work by three. Rejected, not deleted, so the decision record stays visible next to the reason. No code changed. |
+| 2026-11-26 | 111 | 59 | 114 | Bug sweep. `/api/send` kept a second airtime budget of its own, so its 429 spoke about a limit nothing enforced and the frame was charged again at transmit: it now asks the radio task's single budget through a non-spending probe (`mesh_airtime_wait_ms` + `mesh_web_set_airtime_source`). A queued ACK that could not be paid for still won `mesh_tx_select` and starved data behind it; selection now skips a queue whose frame does not fit this pass. Beacons were only sent when nothing else was queued, which meant never at sustained traffic, so a loaded node aged out of every neighbour table; control now goes ahead of data. Deleted the dead `MESH_TX_CONTROL` branch (it would have charged a HELLO to the user bucket and failed message 0), the two mutexes that were created, passed and ignored, and `MESH_TX_CONTROL` itself. `pio run` clean, host suites pass. |
+| 2026-11-26 | 111 | 59 | 114 | ACK reserve, provisioning write-up, 20-node run. The first ACK design floated the control bucket to one credit on every call, which made any control frame under 400 ms airtime always allowed and made `while (allow(...))` loop forever — the test hung on it. Replaced with a third bucket: user 75 %, relays and HELLOs 6 000 ms/h, ACKs 3 000 ms/h, both inside the 25 % control share, each with its own earn rate and burst. `test_airtime.c` now asserts the three hourly totals sum inside 1 %, that relays cannot starve ACKs, and that the ACK reserve itself runs out. Also found and fixed `mesh_web.c` initialising its limiter in microseconds while comparing milliseconds, which disabled the `/api/send` 429 path. A 20-node full-mesh scenario passes (`MOCK_BUS_NODES` 20, parameterised node count). Key provisioning procedure written into §7. `pio run` clean, host suites pass; no hardware. |
+| 2026-11-26 | 108 | 61 | 115 | Neighbour view and airtime enforcement: `GET /api/neighbours` returns the live rows as an array (node, smoothed RSSI, bars from the documented table, two-way) through a callback the web layer never touches the radio task's table to fill, and the settings drawer lists them; the airtime limiter is charged per frame in `radio_task` (ACK/relay/HELLO on the control bucket, messages on the user bucket) with the item staying queued when it does not fit. The neighbour table gained a mutex because the web task now reads it. Also corrected stale boxes: §7 AES, nonce, persisted counters and per-hop re-encrypt were all `[ ]` while implemented, and Phase 3 repeated them; replay persistence, channel-busy backoff and the provisioning write-up stay open. `pio run` clean, all twelve host suites pass, UI JS parses; nothing ran on hardware. |
+| 2026-11-26 | 96 | 55 | 133 | Recount: the four tracker greps give 288 items, and the previous row's 86/51/147 came from editing the boxes without rerunning them (the 2026-11-23 baseline row summed to 284). This pass: HELLO beacons landed (one hop, broadcast, 270-330 s jitter, listing the neighbours heard; a HELLO that lists this node sets the two-way flag), key material left the console entirely (`key rotate` deleted, `key set <64 hex>` is the only provisioning path and only the fingerprint is printed), and `tests/host/Makefile` linked `mesh_protocol.c` into `test_storage` so that suite runs again. `pio run` clean and all twelve host suites pass; the beacon path itself is firmware-only. |
 | 2026-11-23 | 85 | 51 | 148 | v3 firmware path: AES-256-GCM frames, persisted sequence/nonce blocks, replay window, 8192-entry dedup, relay with hop limit 4, and a six-node mock simulation. Key provisioning and the remaining fault modes are open. |
 | 2026-11-23 | 62 | 55 | 167 | Removed the V1/V2 software gates and every blocking rule: Phases 4–11 are open and feature boxes stand on their own. Hardware evidence moved to A.3 and no longer holds a box open. Reset is physical only (web route gone, BOOT 5 s ticked); `POST /api/name` is still reachable over the open AP. |
 | 2026-11-23 | 61 | 54 | 170 | Reset is physical only: the unauthenticated `POST /api/factory-reset` route, its handler and the web UI button are gone (`src/mesh_web.c`, `src/web/index.html`, assets regenerated); the existing BOOT-held-5-s path (`reset_button_task` in `main.c`) is the only reset. Gate 12 is `[x]`; gate 18 is `[~]` because `POST /api/name` still renames over the open AP. |

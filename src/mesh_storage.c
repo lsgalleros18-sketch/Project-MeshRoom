@@ -194,31 +194,35 @@ static bool make_directories(void)
            (mkdir(DIAG_DIR, 0775) == 0 || errno == EEXIST);
 }
 
-static bool list_segments(const char *dir,const char *prefix,unsigned limit,uint32_t indexes[MESSAGE_SEGMENTS],unsigned *count)
+/* `count` is the true number of files; only the first MESSAGE_SEGMENTS fit in
+ * `indexes`. A full set is normal (the roll always keeps exactly `limit`), so
+ * the caller decides what too many means. */
+static bool list_segments(const char *dir,const char *prefix,uint32_t indexes[MESSAGE_SEGMENTS],unsigned *count)
 {
     char pattern[32];snprintf(pattern,sizeof(pattern),"%s_%%8x.jsonl%%c",prefix);
-    DIR *d=opendir(dir);struct dirent *entry;unsigned found=0,visited=0;
+    DIR *d=opendir(dir);struct dirent *entry;unsigned found=0,stored=0,visited=0;
     if(!d)return false;
-    if (d) while ((entry = readdir(d)) != NULL) {
+    while ((entry = readdir(d)) != NULL) {
         if(++visited>64){closedir(d);return false;}
         unsigned index; char tail;
         if (sscanf(entry->d_name, pattern, &index, &tail) == 1) {
-            if(found>=limit){closedir(d);return false;}
-            indexes[found++]=index;
+            if(stored<MESSAGE_SEGMENTS)indexes[stored++]=index;
+            ++found;
         }
     }
     closedir(d);
-    for(unsigned i=1;i<found;++i){uint32_t x=indexes[i];unsigned j=i;while(j&&indexes[j-1]>x){indexes[j]=indexes[j-1];--j;}indexes[j]=x;}
+    for(unsigned i=1;i<stored;++i){uint32_t x=indexes[i];unsigned j=i;while(j&&indexes[j-1]>x){indexes[j]=indexes[j-1];--j;}indexes[j]=x;}
     *count=found;return true;
 }
 
 static uint32_t newest_segment(const char *dir, const char *prefix, unsigned limit, unsigned *count, uint32_t *oldest)
 {
     uint32_t indexes[MESSAGE_SEGMENTS];unsigned found=0;
-    if(!list_segments(dir,prefix,limit,indexes,&found)){if(count)*count=limit+1;if(oldest)*oldest=0;return 0;}
+    if(!list_segments(dir,prefix,indexes,&found)){if(count)*count=limit+1;if(oldest)*oldest=0;return 0;}
+    unsigned have=found<MESSAGE_SEGMENTS?found:MESSAGE_SEGMENTS;
     if(count)*count=found;
-    if(oldest)*oldest=found?indexes[0]:0;
-    return found?indexes[found-1]:0;
+    if(oldest)*oldest=have?indexes[0]:0;
+    return have?indexes[have-1]:0;
 }
 
 static bool same_stored_message(const mesh_storage_message_t *a,const mesh_storage_message_t *b)
@@ -230,7 +234,8 @@ static bool same_stored_message(const mesh_storage_message_t *a,const mesh_stora
 static void recover_messages(void)
 {
     uint32_t indexes[MESSAGE_SEGMENTS];unsigned count=0;
-    if(!list_segments(MESSAGE_DIR,"msg",MESSAGE_SEGMENTS,indexes,&count)){portENTER_CRITICAL(&s_status_mux);s_status.recovered_skipped=1;portEXIT_CRITICAL(&s_status_mux);return;}
+    if(!list_segments(MESSAGE_DIR,"msg",indexes,&count)){portENTER_CRITICAL(&s_status_mux);s_status.recovered_skipped=1;portEXIT_CRITICAL(&s_status_mux);return;}
+    if(count>MESSAGE_SEGMENTS)count=MESSAGE_SEGMENTS;
     size_t stored=0,bytes=0;uint32_t skipped=0;
     for(unsigned segment_i=0;segment_i<count&&bytes<RECOVERY_MAX_BYTES;++segment_i){uint32_t segment=indexes[segment_i];
         char path[96],line[MESH_STORAGE_RECORD_MAX+2];snprintf(path,sizeof(path),"%s/msg_%08x.jsonl",MESSAGE_DIR,(unsigned)segment);

@@ -11,6 +11,7 @@
 #include "mock_radio.h"
 
 #define NODES 6
+#define NODES_MAX 20
 #define DEDUP_ENTRIES 64
 
 static const mesh_crypto_key_t s_key = {{
@@ -34,12 +35,14 @@ typedef struct {
     uint64_t last_ack_seq;
 } sim_node_t;
 
-static sim_node_t s_sim[NODES];
+static sim_node_t s_sim[NODES_MAX];
+static unsigned s_count = NODES;
 
-static void nodes_reset(void)
+static void nodes_reset_n(unsigned count)
 {
+    s_count = count;
     mock_bus_reset();
-    for (unsigned i = 0; i < NODES; ++i) {
+    for (unsigned i = 0; i < count; ++i) {
         sim_node_t *node = &s_sim[i];
         memset(node, 0, sizeof *node);
         node->self = (uint16_t)(i + 1);
@@ -49,10 +52,12 @@ static void nodes_reset(void)
     }
 }
 
+static void nodes_reset(void) { nodes_reset_n(NODES); }
+
 static void chain_topology(void)
 {
     mock_bus_link_all(false);
-    for (unsigned i = 0; i + 1 < NODES; ++i) {
+    for (unsigned i = 0; i + 1 < s_count; ++i) {
         mock_bus_set_link(i, i + 1, true);
         mock_bus_set_link(i + 1, i, true);
     }
@@ -98,7 +103,7 @@ static void pump(unsigned rounds)
 {
     for (unsigned round = 0; round < rounds; ++round) {
         mock_bus_advance(5);
-        for (unsigned i = 0; i < NODES; ++i) {
+        for (unsigned i = 0; i < s_count; ++i) {
             sim_node_t *node = &s_sim[i];
             for (;;) {
                 uint8_t bytes[MESH_V3_MAX_FRAME];
@@ -189,7 +194,7 @@ static void test_flood_mesh_displays_once(void)
     nodes_reset();
     send_data(&s_sim[0], 0, 4, 400);
     pump(400);
-    for (unsigned i = 1; i < NODES; ++i) assert(s_sim[i].delivered == 1);
+    for (unsigned i = 1; i < s_count; ++i) assert(s_sim[i].delivered == 1);
     /* The origin hears relayed copies of its own frame and ignores them. */
     assert(s_sim[0].delivered == 0);
 }
@@ -216,7 +221,7 @@ static void test_loss_is_safe(void)
     send_data(&s_sim[0], 0, 4, 600);
     pump(200);
     unsigned total = 0;
-    for (unsigned i = 1; i < NODES; ++i) {
+    for (unsigned i = 1; i < s_count; ++i) {
         assert(s_sim[i].delivered <= 1);
         total += s_sim[i].delivered;
     }
@@ -266,6 +271,116 @@ static void test_tamper_does_not_burn_nonce(void)
     assert(s_sim[1].replay == 1 && s_sim[1].delivered == 1);
 }
 
+/* C.2/C.3: collisions drop frames and reordering reorders them, but a
+ * broadcast is still delivered at most once per node and never stalls. */
+static void test_collision_and_reorder(void)
+{
+    nodes_reset();
+    mock_bus_configure_collision(25);
+    mock_bus_configure_reorder(50);
+    send_data(&s_sim[0], 0, 4, 700);
+    pump(300);
+    unsigned heard = 0;
+    for (unsigned i = 1; i < s_count; ++i) {
+        assert(s_sim[i].delivered <= 1);
+        heard += s_sim[i].delivered;
+    }
+    assert(heard > 0);
+}
+
+/* C.2: a one-way link still delivers away from the sender and nothing comes
+ * back — the relay and the ACK both die at the cut. */
+static void test_asymmetric_link(void)
+{
+    nodes_reset();
+    mock_bus_link_all(false);
+    mock_bus_set_link(0, 1, true);   /* A -> B only */
+    mock_bus_set_link(1, 2, true);   /* B -> C only */
+    send_data(&s_sim[0], 0, 4, 900);
+    pump(200);
+    assert(s_sim[1].delivered == 1);
+    assert(s_sim[2].delivered == 1);
+    assert(s_sim[0].delivered == 0);
+
+    /* A direct message arrives, but its ACK cannot cross the same cut. */
+    send_data(&s_sim[0], 3, 4, 901);
+    pump(200);
+    assert(s_sim[2].delivered == 2);
+    assert(s_sim[0].last_ack_origin == 0);
+}
+
+/* C.2: a frame that lands while the receiver is transmitting is lost. */
+static void test_half_duplex(void)
+{
+    nodes_reset();
+    mock_bus_link_all(false);
+    mock_bus_set_link(0, 1, true);
+    mock_bus_set_link(1, 0, true);
+    mock_bus_configure_half_duplex(true);
+    uint8_t noise[40] = {0};
+    mock_bus_select(1);
+    (void)mock_bus_radio()->send(noise, sizeof noise); /* B occupies the radio */
+    send_data(&s_sim[0], 2, 4, 1000);
+    pump(100);
+    assert(s_sim[1].delivered == 0);
+
+    /* Full duplex: the same exchange is heard. */
+    nodes_reset();
+    mock_bus_link_all(false);
+    mock_bus_set_link(0, 1, true);
+    mock_bus_set_link(1, 0, true);
+    send_data(&s_sim[0], 2, 4, 1001);
+    pump(100);
+    assert(s_sim[1].delivered == 1);
+}
+
+/* C.2: two nodes out of earshot transmitting at once are both lost at the node
+ * that hears them, and both arrive when they are spaced. */
+static void test_hidden_terminals(void)
+{
+    nodes_reset();
+    mock_bus_link_all(false);
+    mock_bus_set_link(0, 1, true);
+    mock_bus_set_link(1, 0, true);
+    mock_bus_set_link(1, 2, true);
+    mock_bus_set_link(2, 1, true);
+    send_data(&s_sim[0], 0, 2, 900);   /* A and C at the same clock tick */
+    send_data(&s_sim[2], 0, 2, 901);
+    pump(100);
+    assert(s_sim[1].delivered == 2);   /* without the model both arrive */
+
+    nodes_reset();
+    mock_bus_link_all(false);
+    mock_bus_set_link(0, 1, true);
+    mock_bus_set_link(1, 0, true);
+    mock_bus_set_link(1, 2, true);
+    mock_bus_set_link(2, 1, true);
+    mock_bus_configure_hidden_terminals(true);
+    send_data(&s_sim[0], 0, 2, 902);
+    send_data(&s_sim[2], 0, 2, 903);
+    pump(100);
+    assert(s_sim[1].delivered == 0);   /* both annihilate at B */
+
+    mock_bus_advance(20);
+    send_data(&s_sim[0], 0, 2, 904);
+    mock_bus_advance(20);
+    send_data(&s_sim[2], 0, 2, 905);
+    pump(100);
+    assert(s_sim[1].delivered == 2);   /* spaced, both survive */
+}
+
+/* Part 4 scale: twenty nodes on a full mesh, one broadcast. Every other node
+ * displays it exactly once and the origin never displays its own frame, even
+ * though nineteen relays per node arrive behind the original. */
+static void test_twenty_nodes(void)
+{
+    nodes_reset_n(NODES_MAX);
+    send_data(&s_sim[0], 0, 4, 800);
+    pump(400);
+    for (unsigned i = 1; i < NODES_MAX; ++i) assert(s_sim[i].delivered == 1);
+    assert(s_sim[0].delivered == 0);
+}
+
 int main(void)
 {
     test_flood_chain();
@@ -275,6 +390,11 @@ int main(void)
     test_duplication_displays_once();
     test_loss_is_safe();
     test_tamper_does_not_burn_nonce();
+    test_collision_and_reorder();
+    test_asymmetric_link();
+    test_half_duplex();
+    test_hidden_terminals();
+    test_twenty_nodes();
     printf("mesh simulation: all scenarios passed\n");
     return 0;
 }

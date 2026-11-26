@@ -146,4 +146,16 @@ mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t length,
 mesh_v3_result_t mesh_v3_frame_parse_wire(const uint8_t *buf, size_t length,
                                           mesh_v3_frame_t *out);
 
+/* Reserved nicknames (admin, administrator, system, meshroom, moderator),
+ * matched case-insensitively against the trimmed name. */
+bool mesh_name_reserved(const char *name, size_t length);
+
+/* Derived from the node id, never stored: uniqueness follows from identities
+ * the mesh already requires to be distinct. */
+uint32_t mesh_nonce_prefix(uint16_t node_id);
+
+/* True when a frame claims this node's identity under this node's nonce
+ * prefix but was sealed by somebody else. */
+bool mesh_nonce_conflict(const mesh_v3_frame_t *frame, uint16_t self_node, uint32_t self_prefix);
+
 #endif

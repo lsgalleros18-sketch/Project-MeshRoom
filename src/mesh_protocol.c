@@ -1,6 +1,7 @@
 #include "mesh_protocol.h"
 
 #include <string.h>
+#include <strings.h>
 
 _Static_assert(MESH_MAX_PACKET_SIZE == MESH_RADIO_PACKET_LIMIT, "radio limit mismatch");
 
@@ -206,7 +207,8 @@ static bool v3_type_valid(uint8_t type)
     return type == MESH_TYPE_DATA || type == MESH_TYPE_ACK || type == MESH_TYPE_HELLO;
 }
 
-/* C.1 freezes DATA and ACK payloads; HELLO payload is not defined yet. */
+/* C.1 freezes DATA and ACK payloads; the HELLO payload is defined and
+ * validated in mesh_neighbour.h/.c, so only the length is checked here. */
 static bool v3_payload_valid(uint8_t type, const uint8_t *payload, uint8_t length)
 {
     if (type == MESH_TYPE_DATA) return mesh_v3_payload_decode(payload, length, &(mesh_data_view_t){0});
@@ -360,4 +362,37 @@ mesh_v3_result_t mesh_v3_frame_parse(const uint8_t *buf, size_t n, mesh_v3_frame
 mesh_v3_result_t mesh_v3_frame_parse_wire(const uint8_t *buf, size_t n, mesh_v3_frame_t *out)
 {
     return v3_parse(buf, n, out, true);
+}
+
+/* Names that imply an authority this AP cannot back: a node calling itself
+ * "admin" would be indistinguishable from the future shared admin account. */
+static const char *const s_reserved_names[] = {
+    "admin", "administrator", "system", "meshroom", "moderator",
+};
+
+bool mesh_name_reserved(const char *name, size_t length)
+{
+    if (name == NULL) return false;
+    for (size_t i = 0; i < sizeof(s_reserved_names) / sizeof(s_reserved_names[0]); ++i)
+        if (strlen(s_reserved_names[i]) == length && strncasecmp(name, s_reserved_names[i], length) == 0)
+            return true;
+    return false;
+}
+
+/* Nonce prefix for this transmitter: 'MR' in the high half and the node id in
+ * the low half, so two nodes with different ids can never share a prefix and
+ * no provisioning step has to compare them. */
+uint32_t mesh_nonce_prefix(uint16_t node_id)
+{
+    return 0x4D520000u | (uint32_t)node_id;
+}
+
+/* Another transmitter using this node's identity and nonce prefix. Two nodes
+ * that share a prefix also share counter space, so their frames are
+ * indistinguishable: that is a forgery, not traffic. A relay re-seals with its
+ * own prefix, so a relayed copy of our own frame is not a conflict. */
+bool mesh_nonce_conflict(const mesh_v3_frame_t *frame, uint16_t self_node, uint32_t self_prefix)
+{
+    return frame != NULL && frame->origin_node == self_node &&
+           frame->nonce_prefix == self_prefix && frame->tx_node != self_node;
 }

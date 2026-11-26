@@ -167,5 +167,31 @@ int main(void) {
     assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
     vf.type = MESH_TYPE_DATA; vf.destination_node = 10000;
     assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
+
+    /* Nonce prefixes are derived from the node id: the id occupies the low
+     * half, so two nodes cannot share one. */
+    for (uint16_t id = 1; id < 10000; ++id)
+        assert(mesh_nonce_prefix(id) == (0x4D520000u | id));
+    assert(mesh_nonce_prefix(1234) != mesh_nonce_prefix(1235));
+    assert(mesh_nonce_prefix(0xFFFF) == 0x4D52FFFFu);
+
+    /* A frame carrying our identity under our prefix from another radio is a
+     * collision; a relayed copy of our own frame is not (relay re-seals). */
+    mesh_v3_frame_t idf = { .type = MESH_TYPE_DATA, .origin_node = 1234, .tx_node = 1234,
+                            .nonce_prefix = mesh_nonce_prefix(1234) };
+    assert(!mesh_nonce_conflict(&idf, 1234, mesh_nonce_prefix(1234)));   /* our own send */
+    idf.tx_node = 5678; idf.nonce_prefix = mesh_nonce_prefix(5678);
+    assert(!mesh_nonce_conflict(&idf, 1234, mesh_nonce_prefix(1234)));   /* our frame, relayed */
+    idf.nonce_prefix = mesh_nonce_prefix(1234);
+    assert(mesh_nonce_conflict(&idf, 1234, mesh_nonce_prefix(1234)));    /* id reused */
+    assert(!mesh_nonce_conflict(&idf, 4321, mesh_nonce_prefix(4321)));   /* not our identity */
+    assert(!mesh_nonce_conflict(NULL, 1234, mesh_nonce_prefix(1234)));
+
+    /* Reserved nicknames are rejected whatever the case. */
+    assert(mesh_name_reserved("admin", 5) && mesh_name_reserved("ADMIN", 5) && mesh_name_reserved("AdMiN", 5));
+    assert(mesh_name_reserved("administrator", 13) && mesh_name_reserved("System", 6));
+    assert(mesh_name_reserved("MESHROOM", 8) && mesh_name_reserved("moderator", 9));
+    assert(!mesh_name_reserved("admin2", 6) && !mesh_name_reserved("administrator ", 14));
+    assert(!mesh_name_reserved("buffy", 5) && !mesh_name_reserved("", 0) && !mesh_name_reserved(NULL, 0));
     return 0;
 }

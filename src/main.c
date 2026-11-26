@@ -25,6 +25,9 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#include "esp_system.h"
+#include "mesh_neighbour.h"
+#include "mesh_airtime.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -52,15 +55,17 @@
 /* ---------- Serial command queue ---------- */
 
 #define NODE_ID_MAX_LENGTH  MESH_NODE_ID_LEN
-#define DATA_QUEUE_DEPTH 4
-#define ACK_QUEUE_DEPTH 4
-#define RELAY_QUEUE_DEPTH 4
+#define ACK_QUEUE_DEPTH 8
+#define RELAY_QUEUE_DEPTH 8
+#define TX_CONTROL_QUEUE_DEPTH 8
+#define TX_DATA_QUEUE_DEPTH 24
 #define SERIAL_LINE_LENGTH  256
 #define SERIAL_UART_NUM      UART_NUM_0
 #define SERIAL_UART_RX_BUFFER_SIZE 2048
 
 typedef enum {
-    CMD_STATUS
+    CMD_STATUS,
+    CMD_NEIGHBOURS
 } command_type_t;
 
 typedef struct {
@@ -83,7 +88,10 @@ static QueueHandle_t s_command_queue;
 static QueueHandle_t s_data_queue;
 static QueueHandle_t s_ack_queue;
 static SemaphoreHandle_t s_radio_init_done;
+static esp_err_t s_radio_init_result = ESP_FAIL;
 static SemaphoreHandle_t s_manager_mutex;
+static SemaphoreHandle_t s_counter_mutex;
+static QueueHandle_t s_tx_control_queue;
 
 static char s_node_id[NODE_ID_MAX_LENGTH + 1] = "NODE_UNSET";
 static char s_display_name[MESH_MAX_NAME_BYTES + 1] = "Mesh Node";
@@ -94,16 +102,24 @@ static mesh_node_t s_node;
 static mesh_dedup_entry_t *s_dedup_entries;
 static mesh_crypto_key_t s_key;
 static uint32_t s_nonce_prefix;
+static mesh_neighbour_table_t s_neighbours;
+/* radio_task owns the table. Writers lock it and so does the one foreign
+ * reader (the web task); the console paths already run in radio_task. */
+static SemaphoreHandle_t s_neighbour_mutex;
+static mesh_airtime_t s_airtime;
 static mesh_counter_block_t s_seq_block;
 static mesh_counter_block_t s_nonce_block;
 static SemaphoreHandle_t s_counter_mutex;
 static QueueHandle_t s_relay_queue;
 static uint16_t s_self_node;
 static uint32_t s_relay_drops;
+static uint32_t s_tx_control_overflows;
+static uint32_t s_tx_data_overflows;
+
 static uint32_t s_ack_queue_overflows;
 static uint32_t s_ack_tx_failures;
+static uint32_t s_identity_clashes;
 static uint8_t s_consecutive_acks;
-static esp_err_t s_radio_init_result = ESP_FAIL;
 
 static void onboard_rgb(rmt_channel_handle_t channel,rmt_encoder_handle_t encoder,uint8_t red,uint8_t green,uint8_t blue)
 {
@@ -121,11 +137,16 @@ static void reset_button_task(void *unused)
     const rmt_tx_channel_config_t channel_cfg={.gpio_num=GPIO_NUM_48,.clk_src=RMT_CLK_SRC_DEFAULT,.resolution_hz=10000000,.mem_block_symbols=64,.trans_queue_depth=1,.flags={.invert_out=0,.with_dma=0,.init_level=0}};
     const rmt_bytes_encoder_config_t encoder_cfg={.bit0={.level0=1,.duration0=4,.level1=0,.duration1=8},.bit1={.level0=1,.duration0=8,.level1=0,.duration1=4},.flags={.msb_first=1}};
     if(rmt_new_tx_channel(&channel_cfg,&led)==ESP_OK&&rmt_new_bytes_encoder(&encoder_cfg,&encoder)==ESP_OK)(void)rmt_enable(led);
-    bool was_pressed=false;uint64_t pressed_at=0;int last_color=-1;
+    bool was_pressed=false,presence_armed=false;uint64_t pressed_at=0;int last_color=-1;
     for(;;){
         bool pressed=gpio_get_level(GPIO_NUM_0)==0;uint64_t now=(uint64_t)esp_timer_get_time();
-        if(pressed&&!was_pressed){pressed_at=now;last_color=-1;was_pressed=true;}
-        if(pressed&&was_pressed&&now-pressed_at>=3000000ULL){int color=(int)(((now-pressed_at-3000000ULL)/350000ULL)%3U);if(color!=last_color){last_color=color;if(color==0)onboard_rgb(led,encoder,255,0,0);else if(color==1)onboard_rgb(led,encoder,255,100,0);else onboard_rgb(led,encoder,0,255,0);}}
+        if(pressed&&!was_pressed){pressed_at=now;last_color=-1;presence_armed=false;was_pressed=true;}
+        if(pressed&&was_pressed&&now-pressed_at>=3000000ULL){
+            /* The hold that counts toward a reset also proves someone is at the
+             * node: a first-admin claim needs it, and releasing before 5 s still
+             * avoids the reset. */
+            if(!presence_armed){presence_armed=true;mesh_web_physical_presence();}
+            int color=(int)(((now-pressed_at-3000000ULL)/350000ULL)%3U);if(color!=last_color){last_color=color;if(color==0)onboard_rgb(led,encoder,255,0,0);else if(color==1)onboard_rgb(led,encoder,255,100,0);else onboard_rgb(led,encoder,0,255,0);}}
         if(!pressed&&was_pressed){uint64_t held=now-pressed_at;was_pressed=false;if(held>=5000000ULL){if(mesh_web_factory_reset_physical()!=ESP_OK)printf("[RESET] Hardware factory reset could not start.\n");}onboard_rgb(led,encoder,0,0,0);last_color=-1;}
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -188,12 +209,8 @@ static void keys_load(void)
         size_t length = sizeof s_key.bytes;
         stored = nvs_get_blob(h, "mesh_key", s_key.bytes, &length) == ESP_OK &&
                  length == sizeof s_key.bytes;
-        uint32_t prefix = 0;
-        if (nvs_get_u32(h, "nonce_prefix", &prefix) != ESP_OK) {
-            prefix = esp_random();
-            (void)nvs_set_u32(h, "nonce_prefix", prefix);
-        }
-        s_nonce_prefix = prefix;
+        /* The prefix is derived below, not stored: a random one per node can
+         * collide and nothing could check it. */
         uint64_t seq = 0, nonce = 0;
         (void)nvs_get_u64(h, "seq_next", &seq);
         (void)nvs_get_u64(h, "nonce_next", &nonce);
@@ -206,17 +223,62 @@ static void keys_load(void)
         (void)nvs_commit(h);
         nvs_close(h);
     }
+    s_nonce_prefix = mesh_nonce_prefix(s_self_node);
     if (!stored) {
         memcpy(s_key.bytes, s_dev_key, sizeof s_dev_key);
         printf("[CRYPTO] No stored key; using the build-time development key.\n");
+    } else {
+        printf("[CRYPTO] Using stored key\n");
     }
-    printf("[CRYPTO] Nonce prefix %08x\n", (unsigned)s_nonce_prefix);
+    /* Fingerprint the key actually in use, not the empty buffer read above. */
     char fingerprint[9];
     if (mesh_crypto_key_fingerprint(&s_key, fingerprint)) {
         printf("[CRYPTO] Key fingerprint %s%s\n", fingerprint,
                stored ? "" : " (development key)");
         mesh_web_set_key_fingerprint(fingerprint);
+    } else {
+        printf("[CRYPTO] Key fingerprint unavailable\n");
     }
+    printf("[CRYPTO] Nonce prefix %08x (derived from node id)\n", (unsigned)s_nonce_prefix);
+}
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool key_from_hex(const char *hex, mesh_crypto_key_t *out)
+{
+    if (!hex || !out || strlen(hex) != MESH_CRYPTO_KEY_SIZE * 2) return false;
+    for (size_t i = 0; i < MESH_CRYPTO_KEY_SIZE; ++i) {
+        int hi = hex_nibble(hex[i * 2]);
+        int lo = hex_nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out->bytes[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return true;
+}
+
+/* Stores the key and reboots so no task ever seals with a half-written key.
+ * The key itself never reaches the console: only its fingerprint does, which is
+ * enough to tell whether every node holds the same one. */
+static bool keys_store_and_restart(const mesh_crypto_key_t *key)
+{
+    nvs_handle_t h;
+    if (nvs_open("meshroom", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_blob(h, "mesh_key", key->bytes, sizeof key->bytes) == ESP_OK &&
+              nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    if (!ok) return false;
+    char fingerprint[9] = "????????";
+    (void)mesh_crypto_key_fingerprint(key, fingerprint);
+    printf("[CRYPTO] Stored key %s; restarting to apply.\n", fingerprint);
+    vTaskDelay(pdMS_TO_TICKS(100)); /* let the line flush before the reboot */
+    esp_restart();
+    return true;
 }
 
 static bool mesh_send(const char *destination, const uint8_t *payload, size_t length, uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error)
@@ -269,6 +331,7 @@ static bool mesh_send(const char *destination, const uint8_t *payload, size_t le
     if (ok && local_handle) { status_bound = mesh_web_bind_outbound(local_handle, (uint32_t)seq, broadcast); ok = status_bound; }
     bool serialized = ok;
     if (ok) ok = xQueueSend(s_data_queue, &item, 0) == pdTRUE;
+    if (!ok && serialized) ++s_tx_data_overflows;
     if(!ok&&error&&serialized&&status_bound)*error=MESH_WEB_SEND_QUEUE_FULL;
     if (reserved_slot >= 0) {
         if (ok) mesh_manager_commit(&s_message_manager, (size_t)reserved_slot);
@@ -314,6 +377,52 @@ static bool queue_ack(uint16_t origin_node, uint64_t origin_seq)
     if (xQueueSend(s_ack_queue, &item, 0) != pdTRUE) { ++s_ack_queue_overflows; printf("[ACK] Queue full; ACK dropped (%u total)\n", (unsigned)s_ack_queue_overflows); return false; }
     printf("[ACK] Queued for %u\n", (unsigned)origin_node);
     return true;
+}
+
+/* Live rows for the web task, which cannot touch the radio task's table. */
+static size_t neighbours_for_web(mesh_web_neighbour_t *out, size_t capacity)
+{
+    if (!out || !s_neighbour_mutex) return 0;
+    size_t count = 0;
+    xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
+    for (size_t i = 0; i < MESH_NEIGHBOUR_LIMIT && count < capacity; ++i) {
+        const mesh_neighbour_t *nb = &s_neighbours.entries[i];
+        if (!nb->used || nb->missed >= MESH_NEIGHBOUR_MISSED_DOWN) continue;
+        out[count++] = (mesh_web_neighbour_t){ .node = nb->node, .rssi_dbm = nb->rssi_dbm,
+            .bars = mesh_signal_bars(nb->rssi_dbm), .two_way = nb->two_way };
+    }
+    xSemaphoreGive(s_neighbour_mutex);
+    return count;
+}
+
+/* HELLO beacon: one hop, broadcast, listing the neighbours heard recently.
+ * It carries no manager slot, so it goes on the control queue. */
+static void queue_hello(void)
+{
+    uint16_t heard[MESH_HELLO_MAX_LISTED];
+    size_t count = 0;
+    for (size_t i = 0; i < MESH_NEIGHBOUR_LIMIT; ++i) {
+        const mesh_neighbour_t *nb = &s_neighbours.entries[i];
+        if (nb->used && nb->missed < MESH_NEIGHBOUR_MISSED_DOWN && nb->node != s_self_node)
+            heard[count++] = nb->node;
+    }
+    uint8_t payload[MESH_HELLO_MAX_PAYLOAD];
+    size_t payload_length = mesh_hello_encode(heard, count, payload, sizeof payload);
+    uint64_t seq = payload_length ? take_counter(&s_seq_block, "seq_next") : 0;
+    uint64_t nonce = seq ? take_counter(&s_nonce_block, "nonce_next") : 0;
+    if (!payload_length || !seq || !nonce) return;
+
+    mesh_v3_frame_t frame = { .type = MESH_TYPE_HELLO, .flags = MESH_V3_FLAG_BROADCAST,
+        .destination_node = 0, .origin_node = s_self_node, .origin_seq = seq,
+        .origin_hop_limit = 1, .remaining_hops = 1, .tx_node = s_self_node,
+        .nonce_prefix = s_nonce_prefix, .nonce_counter = nonce,
+        .payload_length = (uint8_t)payload_length };
+    memcpy(frame.payload, payload, payload_length);
+    tx_item_t item = { .type = MESH_TYPE_HELLO };
+    size_t length = 0;
+    if (!mesh_node_seal(&s_key, &frame, item.bytes, sizeof item.bytes, &length)) return;
+    item.length = (uint16_t)length;
+    if (xQueueSend(s_tx_control_queue, &item, 0) != pdTRUE) ++s_tx_control_overflows;
 }
 
 static void mesh_on_ack(uint32_t origin_seq_low, uint16_t from)
@@ -373,12 +482,44 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
     if (result.status == MESH_NODE_DUPLICATE && (duplicate_count++ & 63U) == 0)
         printf("[RX] %u duplicate frames ignored\n", (unsigned)duplicate_count);
 
+    /* Any authenticated frame is a sign of life; the radio reports RSSI only. */
+    if (frame.origin_node != 0 && frame.origin_node != s_self_node) {
+        xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
+        (void)mesh_neighbour_observe(&s_neighbours, frame.origin_node, rssi_dbm, 0,
+                                     (uint32_t)(esp_timer_get_time() / 1000));
+        xSemaphoreGive(s_neighbour_mutex);
+    }
+
+    /* Another device answering to our node id shares our prefix and counter
+     * space, so its frames are indistinguishable from ours. Drop them: they
+     * are not traffic, and relaying them would amplify the forgery. */
+    if (mesh_nonce_conflict(&frame, s_self_node, s_nonce_prefix)) {
+        if ((s_identity_clashes++ & 7U) == 0)
+            printf("[SECURITY] Node %u identity reused by another transmitter (%u observed); check node ids\n",
+                   (unsigned)s_self_node, (unsigned)s_identity_clashes);
+        return;
+    }
+
     if (result.deliver) {
         if (frame.type == MESH_TYPE_ACK) {
             uint16_t origin_node = 0; uint64_t origin_seq = 0;
             if (mesh_v3_ack_decode(frame.payload, frame.payload_length, &origin_node, &origin_seq) &&
                 origin_node == s_self_node)
                 mesh_on_ack((uint32_t)origin_seq, frame.origin_node);
+        } else if (frame.type == MESH_TYPE_HELLO) {
+            /* Being listed in a neighbour's HELLO is what proves the link works
+             * both ways; hearing its beacon alone only proves one direction. */
+            uint16_t listed[MESH_HELLO_MAX_LISTED]; size_t count = 0;
+            if (mesh_hello_decode(frame.payload, frame.payload_length, listed,
+                                  MESH_HELLO_MAX_LISTED, &count)) {
+                xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
+                for (size_t i = 0; i < count; ++i)
+                    if (listed[i] == s_self_node) {
+                        mesh_neighbour_mark_two_way(&s_neighbours, frame.origin_node, true);
+                        break;
+                    }
+                xSemaphoreGive(s_neighbour_mutex);
+            }
         } else {
             mesh_data_view_t message;
             if (mesh_v3_payload_decode(frame.payload, frame.payload_length, &message)) {
@@ -417,6 +558,8 @@ static void print_help(void)
     printf("id 1234                      (Configured identity is read-only)\n");
     printf("status                       Show radio/node status\n");
     printf("storage clear-gap            Clear handled persistence-gap marker\n");
+    printf("key set <64 hex>             Store a shared key, then reboot\n");
+    printf("neighbours                   List nodes heard and their RSSI\n");
     printf("send 2345 Hello there       Send a direct message\n");
     printf("send * Broadcast test        Broadcast a message\n");
     printf("\n");
@@ -462,12 +605,13 @@ static esp_err_t serial_uart_init(void)
 static void process_serial_line(char *line)
 {
     char verb[16] = {0};
-    char argument[NODE_ID_MAX_LENGTH + 1] = {0};
+    /* Wide enough for a 64-hex-char key as well as a node id. */
+    char argument[MESH_CRYPTO_KEY_SIZE * 2 + 1] = {0};
     char text[SERIAL_LINE_LENGTH] = {0};
 
     int fields = sscanf(
         line,
-        "%15s %15s %255[^\r\n]",
+        "%15s %64s %255[^\r\n]",
         verb,
         argument,
         text
@@ -487,6 +631,25 @@ static void process_serial_line(char *line)
             .type = CMD_STATUS
         };
         enqueue_command(&command);
+        return;
+    }
+
+    if (strcasecmp(verb, "neighbours") == 0) {
+        /* Printed by radio_task: the table belongs to it. */
+        serial_command_t command = { .type = CMD_NEIGHBOURS };
+        enqueue_command(&command);
+        return;
+    }
+
+    if (strcasecmp(verb, "key") == 0) {
+        mesh_crypto_key_t key;
+        if (fields >= 3 && strcasecmp(argument, "set") == 0 && key_from_hex(text, &key)) {
+            if (!keys_store_and_restart(&key))
+                printf("[CRYPTO] Store failed; keeping the current key.\n");
+        } else {
+            printf("[CRYPTO] Use: key set <64 hex chars>.\n");
+            printf("[CRYPTO] Generate one on a host: openssl rand -hex 32\n");
+        }
         return;
     }
 
@@ -711,6 +874,30 @@ static void mesh_expire_pending(void)
  * It initializes and operates the radio, and owns RX duplicate history.
  * ============================================================ */
 
+/* Air time is charged only when the budget allows it; an item that does not
+ * fit stays queued and is tried again on a later pass. A send that then fails
+ * still costs its credit, which errs toward using less airtime, never more. */
+static bool airtime_fits(mesh_airtime_class_t kind, size_t length)
+{
+    return mesh_airtime_allow(&s_airtime, kind, mesh_airtime_estimate_ms(length),
+                              (uint32_t)(esp_timer_get_time() / 1000), NULL);
+}
+
+/* Does this frame fit right now? Spends nothing, so selection can look
+ * without paying: a queue that cannot be paid for must not block the other. */
+static bool airtime_ready(mesh_airtime_class_t kind, size_t length)
+{
+    return mesh_airtime_wait_ms(&s_airtime, kind, mesh_airtime_estimate_ms(length),
+                                (uint32_t)(esp_timer_get_time() / 1000)) == 0;
+}
+
+/* /api/send asks this one budget rather than keeping a second of its own. */
+static uint32_t web_airtime_wait(uint32_t airtime_ms)
+{
+    return mesh_airtime_wait_ms(&s_airtime, MESH_AIRTIME_USER, airtime_ms,
+                                (uint32_t)(esp_timer_get_time() / 1000));
+}
+
 static void radio_task(void *arg)
 {
     (void)arg;
@@ -731,6 +918,12 @@ static void radio_task(void *arg)
     printf("[READY] Node ID: %s\n", local_id);
     printf("[READY] Waiting for serial commands and LoRa packets.\n");
 
+    /* Shortcut: the first beacon waits one full interval rather than firing at
+     * boot, so a reboot loop cannot turn into a beacon storm; upgrade if a
+     * joining node must be found faster than 5.5 min. */
+    uint32_t hello_due_ms = (uint32_t)(esp_timer_get_time() / 1000) +
+                            mesh_hello_delay_ms(esp_random());
+
     while (1) {
         if (xQueueReceive(s_command_queue, &command, 0) == pdTRUE) {
 
@@ -745,6 +938,27 @@ static void radio_task(void *arg)
                     printf("  Frequency: 433 MHz\n");
                     printf("  LoRa:     SF7 / BW125 / CR4/5\n");
                     printf("  RX mode:  continuous\n\n");
+                    printf("  Drops:    data %u, control %u, ack %u, relay %u, ack-tx %u\n",
+                           (unsigned)s_tx_data_overflows, (unsigned)s_tx_control_overflows,
+                           (unsigned)s_ack_queue_overflows, (unsigned)s_relay_drops,
+                           (unsigned)s_ack_tx_failures);
+                    printf("  Id clash: %u frames claiming this node from another radio\n",
+                           (unsigned)s_identity_clashes);
+                    printf("  Neighbours: %u live\n\n",
+                           (unsigned)mesh_neighbour_live(&s_neighbours));
+                    break;
+
+                case CMD_NEIGHBOURS:
+                    printf("[NB] %u live, %u confirmed two-way\n",
+                           (unsigned)mesh_neighbour_live(&s_neighbours),
+                           (unsigned)mesh_neighbour_two_way(&s_neighbours));
+                    for (size_t i = 0; i < MESH_NEIGHBOUR_LIMIT; ++i) {
+                        const mesh_neighbour_t *nb = &s_neighbours.entries[i];
+                        if (!nb->used) continue;
+                        printf("[NB] node %u RSSI %d dBm missed %u%s\n", (unsigned)nb->node,
+                               (int)nb->rssi_dbm, (unsigned)nb->missed,
+                               nb->two_way ? " two-way" : "");
+                    }
                     break;
 
                 default:
@@ -760,23 +974,53 @@ static void radio_task(void *arg)
 
         /* Turn expired ACK deadlines into a retry or a released slot. */
         mesh_expire_pending();
+        xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
+        mesh_neighbour_tick(&s_neighbours, (uint32_t)(esp_timer_get_time() / 1000));
+        xSemaphoreGive(s_neighbour_mutex);
 
         tx_item_t relay_item;
-        if (xQueuePeek(s_relay_queue, &relay_item, 0) == pdTRUE &&
+        if (s_relay_queue && xQueuePeek(s_relay_queue, &relay_item, 0) == pdTRUE &&
             relay_item.due_ms <= (uint64_t)(esp_timer_get_time() / 1000) &&
+            airtime_fits(MESH_AIRTIME_CONTROL, relay_item.length) &&
             xQueueReceive(s_relay_queue, &relay_item, 0) == pdTRUE) {
             if (!mesh_radio()->send(relay_item.bytes, relay_item.length)) ++s_relay_drops;
         }
 
+        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        if ((int32_t)(now_ms - hello_due_ms) >= 0) {
+            queue_hello();
+            hello_due_ms = now_ms + mesh_hello_delay_ms(esp_random());
+        }
+
+        /* A beacon waits behind a due relay but ahead of data: at one frame per
+         * 5 minutes of traffic, "behind data" means never, and a node whose
+         * beacons stop ages out of every neighbour table. It is priced from the
+         * control bucket, and the ACK reserve keeps ACKs out of its way.
+         * Control frames own no manager slot, so a send neither completes nor
+         * fails a message. */
+        tx_item_t control_item;
+        if (s_tx_control_queue && xQueuePeek(s_tx_control_queue, &control_item, 0) == pdTRUE &&
+            airtime_fits(MESH_AIRTIME_CONTROL, control_item.length) &&
+            xQueueReceive(s_tx_control_queue, &control_item, 0) == pdTRUE) {
+            if (mesh_radio()->send(control_item.bytes, control_item.length))
+                printf("[TX] HELLO beacon sent\n");
+            else { ++s_tx_control_overflows; printf("[TX] HELLO beacon failed (%u total)\n", (unsigned)s_tx_control_overflows); }
+        }
+
         tx_item_t item;
-        bool have_data = xQueuePeek(s_data_queue, &item, 0) == pdTRUE;
-        bool have_ack = xQueuePeek(s_ack_queue, &item, 0) == pdTRUE;
+        bool have_data = s_data_queue && xQueuePeek(s_data_queue, &item, 0) == pdTRUE &&
+                         airtime_ready(MESH_AIRTIME_USER, item.length);
+        bool have_ack = s_ack_queue && xQueuePeek(s_ack_queue, &item, 0) == pdTRUE &&
+                        airtime_ready(MESH_AIRTIME_ACK, item.length);
         QueueHandle_t selected = NULL;
         /* Count completed ACK attempts, not dequeues; three ACKs bound priority. */
         mesh_tx_kind_t tx_kind = mesh_tx_select(have_data, have_ack, s_consecutive_acks);
         if (tx_kind == MESH_TX_ACK) selected = s_ack_queue;
         else if (tx_kind == MESH_TX_DATA) selected = s_data_queue;
-        if (selected && xQueueReceive(selected, &item, 0) == pdTRUE) {
+        if (selected && xQueuePeek(selected, &item, 0) == pdTRUE &&
+            airtime_fits(item.type == MESH_TYPE_ACK ? MESH_AIRTIME_ACK : MESH_AIRTIME_USER,
+                         item.length) &&
+            xQueueReceive(selected, &item, 0) == pdTRUE) {
             bool success = mesh_radio()->send(item.bytes, item.length);
             if (item.type == MESH_TYPE_ACK) {
                 s_consecutive_acks = mesh_tx_attempt_completed(MESH_TX_ACK, s_consecutive_acks);
@@ -825,15 +1069,17 @@ void app_main(void)
         return;
     }
 
-    s_data_queue = xQueueCreate(DATA_QUEUE_DEPTH, sizeof(tx_item_t));
+    s_data_queue = xQueueCreate(TX_DATA_QUEUE_DEPTH, sizeof(tx_item_t));
     s_ack_queue = xQueueCreate(ACK_QUEUE_DEPTH, sizeof(tx_item_t));
     s_relay_queue = xQueueCreate(RELAY_QUEUE_DEPTH, sizeof(tx_item_t));
+    s_tx_control_queue = xQueueCreate(TX_CONTROL_QUEUE_DEPTH, sizeof(tx_item_t));
     s_counter_mutex = xSemaphoreCreateMutex();
     s_radio_init_done = xSemaphoreCreateBinary();
     s_manager_mutex = xSemaphoreCreateMutex();
+    s_neighbour_mutex = xSemaphoreCreateMutex();
     mesh_manager_init(&s_message_manager, esp_random());
-    if (!s_data_queue || !s_ack_queue || !s_relay_queue || !s_radio_init_done ||
-        !s_manager_mutex || !s_counter_mutex) {
+    if (!s_data_queue || !s_ack_queue || !s_relay_queue || !s_tx_control_queue || !s_radio_init_done ||
+        !s_manager_mutex || !s_counter_mutex || !s_neighbour_mutex) {
         printf("[FATAL] Could not create message queues or manager mutex.\n");
         return;
     }
@@ -848,6 +1094,7 @@ void app_main(void)
     }
     s_self_node=node_number(s_node_id);
     keys_load();
+    mesh_neighbour_init(&s_neighbours);
     size_t dedup_capacity=MESH_DEDUP_LIMIT;
     s_dedup_entries=heap_caps_malloc(dedup_capacity*sizeof(mesh_dedup_entry_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!s_dedup_entries){dedup_capacity=1024;s_dedup_entries=heap_caps_malloc(dedup_capacity*sizeof(mesh_dedup_entry_t),MALLOC_CAP_8BIT);}
@@ -857,6 +1104,12 @@ void app_main(void)
     esp_err_t storage_result=mesh_storage_init(mesh_web_boot_id());
     if(storage_result!=ESP_OK)printf("[WARN] Persistent storage unavailable: %s; LoRa messaging remains enabled.\n",esp_err_to_name(storage_result));
     mesh_web_set_sender(mesh_send);
+    mesh_web_set_neighbours_source(neighbours_for_web);
+    mesh_web_set_airtime_source(web_airtime_wait);
+    /* shortcut: a fresh boot starts with no airtime credit, so the first message
+     * can wait ~16 s; upgrade to a pre-filled bucket if boot-time sends matter,
+     * accepting that every reboot then gets a free burst. */
+    mesh_airtime_init(&s_airtime, (uint32_t)(esp_timer_get_time() / 1000));
     mesh_radio_use(mesh_radio_sx1278());
 
     BaseType_t radio_created = xTaskCreate(
@@ -887,4 +1140,5 @@ void app_main(void)
     if (cli_created != pdPASS) {
         printf("[FATAL] Could not create application tasks.\n");
     }
+
 }

@@ -1,8 +1,8 @@
 CC ?= cc
-CFLAGS ?= -std=c11 -Wall -Wextra -Werror
+CFLAGS ?= -std=c11 -Wall -Wextra -Werror -I../../../.pio/packages/framework-espidf/components/freertos/FreeRTOS-Kernel/include
 
 .PHONY: test clean
-test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_mesh test_neighbour test_airtime
+test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime
 
 test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h
 	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c -o $@
@@ -40,6 +40,10 @@ test_relay: test_relay.c ../../src/mesh_relay.c ../../src/mesh_relay.h ../../src
 	$(CC) $(CFLAGS) -I../../src test_relay.c ../../src/mesh_relay.c -o $@
 	./$@
 
+test_auth: test_auth.c ../../src/mesh_auth.c ../../src/mesh_auth.h
+	$(CC) $(CFLAGS) -I../../src test_auth.c ../../src/mesh_auth.c -o $@
+	./$@
+
 test_ratelimit: test_ratelimit.c ../../src/mesh_ratelimit.c ../../src/mesh_ratelimit.h
 	$(CC) $(CFLAGS) -I../../src test_ratelimit.c ../../src/mesh_ratelimit.c -o $@
 	./$@
@@ -57,4 +61,4 @@ test_airtime: test_airtime.c ../../src/mesh_airtime.c ../../src/mesh_airtime.h
 	./$@
 
 clean:
-	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_mesh test_neighbour test_airtime
+	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime

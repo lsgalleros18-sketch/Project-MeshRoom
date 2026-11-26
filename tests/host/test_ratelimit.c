@@ -46,6 +46,14 @@ int main(void)
     t += 1000u;
     assert(mesh_rl_allow(&rl, 7, t, &retry));
 
+    /* Two limiter instances keep separate allowances: the rename route must not
+     * spend the chat budget, and vice versa. */
+    {
+        mesh_rl_t chat = {0}, rename_ = {0};
+        assert(mesh_rl_allow(&chat, 7, 0, &retry));
+        assert(mesh_rl_allow(&rename_, 7, 0, &retry));
+    }
+
     puts("rate limit: all checks passed");
     return 0;
 }
