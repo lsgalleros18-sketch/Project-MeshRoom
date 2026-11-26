@@ -44,8 +44,8 @@ test_ratelimit: test_ratelimit.c ../../src/mesh_ratelimit.c ../../src/mesh_ratel
 	$(CC) $(CFLAGS) -I../../src test_ratelimit.c ../../src/mesh_ratelimit.c -o $@
 	./$@
 
-test_mesh: test_mesh.c mock_radio.c mock_radio.h ../../src/mesh_node.c ../../src/mesh_relay.c ../../src/mesh_filter.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c
-	$(CC) $(CFLAGS) -I. -I../../src test_mesh.c mock_radio.c ../../src/mesh_node.c ../../src/mesh_relay.c ../../src/mesh_filter.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
+test_mesh: test_mesh.c mock_radio.c mock_radio.h ../../src/mesh_node.c ../../src/mesh_neighbour.c ../../src/mesh_relay.c ../../src/mesh_filter.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c
+	$(CC) $(CFLAGS) -I. -I../../src test_mesh.c mock_radio.c ../../src/mesh_node.c ../../src/mesh_neighbour.c ../../src/mesh_relay.c ../../src/mesh_filter.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
 	./$@
 
 test_neighbour: test_neighbour.c ../../src/mesh_neighbour.c ../../src/mesh_neighbour.h

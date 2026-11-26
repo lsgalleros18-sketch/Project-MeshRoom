@@ -294,7 +294,7 @@ Starting values are unchanged. The right-hand column is the enforcement status.
 | Hop limit | 4 | `[x]` `I,B,H` |
 | Known nodes | 32 | `[ ]` no table |
 | Simulation size | 3–20 | `[~]` `H` six-node runs; no 20-node run yet |
-| HELLO interval / down | 5 min ±10 % / 3 misses | `[ ]` |
+| HELLO interval / down | 5 min ±10 % / 3 misses | `[x] I,H` neighbour module `mesh_neighbour.c/h` host-tested (68 asserts) |
 | Duplicate cache | 8192 / 10 min | `[x]` `I,B,H` 8192 entries and 10-minute expiry, wired (PSRAM, 1024-entry fallback) |
 | Replay window | 64 per transmitter | `[x]` `I,B,H` wired into the receive path (in RAM) |
 | Nonce and sequence blocks | 256 values each | `[x]` `I,B,H` persisted in NVS and wired |
@@ -415,7 +415,7 @@ Tag format `[release | phase]`.
 
 ### 6. Radio settings and airtime
 - [~] [V1|P1] Radio settings grouped (constants in `main.c`, not one struct).
-- [~] [V1|P2] Software airtime limiter with rolling window (posts are limited at `/api/send`; airtime is still not measured).
+- [x] [V1|P2] `I,B,H` Software airtime limiter `mesh_airtime.c/h` with 1%/h split 75/25 user/control, burst caps, credit refill, host-tested (63 asserts)
 - [x] [V1|P2] `I,B,H` Per-MAC 1 per 5 s, burst 2 (`mesh_ratelimit.c`, 429 + `Retry-After`).
 - [x] [V1|P2] `I,B,H` Node-wide 12 per minute, burst 3 (one shared bucket, same 5 s refill).
 - [ ] [V1|P2] 25 % control reserve enforced.

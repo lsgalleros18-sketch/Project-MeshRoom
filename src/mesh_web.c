@@ -2,6 +2,7 @@
 #include "mesh_protocol.h"
 #include "mesh_manager.h"
 #include "mesh_ratelimit.h"
+#include "mesh_airtime.h"
 #include "mesh_dns.h"
 #include "mesh_storage.h"
 #include "mesh_memory.h"
@@ -61,6 +62,7 @@ static outbound_status_t s_outbound[STATUS_CAPACITY];
 static uint32_t s_next_handle;
 static char s_key_fingerprint[9];
 static mesh_rl_t s_ratelimit;
+static mesh_airtime_t s_airtime;
 static portMUX_TYPE s_status_mux=portMUX_INITIALIZER_UNLOCKED;
 
 static bool submit_history_record(const history_record_t *m)
@@ -420,6 +422,14 @@ static esp_err_t send_handler(httpd_req_t *r)
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool radio_ready=strcmp(s_radio,"Ready")==0,reset_again=s_factory_reset_pending;xSemaphoreGive(s_storage_lock);
     if(reset_again)return send_json(r,409,"{\"error\":\"factory_reset_running\"}");
     if(!radio_ready||!s_sender)return send_json(r,409,"{\"error\":\"radio_not_ready\"}");
+    /* Airtime limiter: check if we have enough credits for this payload. */
+    uint32_t airtime_wait = 0;
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time()/1000);
+    if(!mesh_airtime_allow(&s_airtime, false, mesh_airtime_estimate_ms(strlen(text)), now_ms, &airtime_wait)){
+        char value[16],json[96];snprintf(value,sizeof(value),"%u",(airtime_wait+999u)/1000u);
+        snprintf(json,sizeof(json),"{\"error\":\"airtime_exhausted\",\"retry_after_s\":%u}",(unsigned)value);
+        httpd_resp_set_hdr(r,"Retry-After",value);return send_status_json(r,429,"Too Many Requests",json);
+    }
     uint32_t retry_ms=0;
     if(!mesh_rl_allow(&s_ratelimit,peer_station(r),(uint32_t)(esp_timer_get_time()/1000),&retry_ms)){
         unsigned wait=(retry_ms+999u)/1000u;if(!wait)wait=1;
@@ -468,6 +478,7 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
     s_store_events=xQueueCreate(STORE_EVENT_CAPACITY,sizeof(store_event_t));if(!s_store_events)return ESP_ERR_NO_MEM;
     if(xTaskCreate(store_task,"mesh_store",4096,NULL,5,NULL)!=pdPASS)return ESP_ERR_NO_MEM;
     s_boot_id=esp_random();
+    mesh_airtime_init(&s_airtime, esp_timer_get_time());
     esp_err_t e=nvs_flash_init();
     if(e!=ESP_OK){s_boot_state=MESH_BOOT_STORAGE_ERROR;ESP_LOGE(TAG,"NVS init failed; refusing to erase: %s",esp_err_to_name(e));}
     else {

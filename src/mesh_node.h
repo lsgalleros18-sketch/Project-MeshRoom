@@ -7,6 +7,7 @@
 
 #include "mesh_crypto.h"
 #include "mesh_filter.h"
+#include "mesh_neighbour.h"
 #include "mesh_protocol.h"
 #include "mesh_relay.h"
 
@@ -18,6 +19,7 @@ typedef struct {
     const mesh_crypto_key_t *key;
     mesh_dedup_cache_t dedup;
     mesh_replay_table_t replay;
+    mesh_neighbour_table_t neighbour_table;
 } mesh_node_t;
 
 typedef enum {

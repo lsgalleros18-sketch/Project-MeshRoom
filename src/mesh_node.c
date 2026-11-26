@@ -8,6 +8,7 @@ void mesh_node_init(mesh_node_t *node, uint16_t self, const mesh_crypto_key_t *k
     if (node == NULL) return;
     node->self = self;
     node->key = key;
+    mesh_neighbour_init(&node->neighbour_table);
     mesh_dedup_init(&node->dedup, entries, capacity);
     mesh_replay_init(&node->replay);
 }
@@ -24,8 +25,8 @@ bool mesh_node_seal(const mesh_crypto_key_t *key, const mesh_v3_frame_t *frame,
 }
 
 mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,
-                                     size_t length, uint32_t now_ms,
-                                     mesh_v3_frame_t *parsed)
+                                             size_t length, uint32_t now_ms,
+                                             mesh_v3_frame_t *parsed)
 {
     mesh_node_result_t result = {MESH_NODE_MALFORMED, false, false, false, 0};
     if (node == NULL || node->key == NULL || frame == NULL || parsed == NULL) return result;
@@ -55,6 +56,10 @@ mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,
     if (parsed->type == MESH_TYPE_ACK &&
         !mesh_v3_ack_decode(parsed->payload, parsed->payload_length, &ack_node, &ack_seq)) return result;
 
+    /* Neighbour discovery: observe this frame's sender. */
+    mesh_neighbour_observe(&node->neighbour_table, parsed->tx_node, 0, 0, now_ms);
+    mesh_neighbour_tick(&node->neighbour_table, now_ms);
+
     if (mesh_replay_observe(&node->replay, parsed->tx_node, parsed->nonce_counter) != MESH_REPLAY_ACCEPT)
     {
         result.status = MESH_NODE_REPLAY;
@@ -70,4 +75,10 @@ mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,
     result.relay = relay.forward && fresh;
     if (result.relay) result.delay_ms = mesh_relay_delay_ms(parsed);
     return result;
+}
+
+void mesh_node_mark_two_way(mesh_node_t *const node, uint16_t node_id, bool two_way)
+{
+    if (node == NULL) return;
+    mesh_neighbour_mark_two_way(&node->neighbour_table, node_id, two_way);
 }
