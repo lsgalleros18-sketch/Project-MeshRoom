@@ -415,9 +415,9 @@ Tag format `[release | phase]`.
 
 ### 6. Radio settings and airtime
 - [~] [V1|P1] Radio settings grouped (constants in `main.c`, not one struct).
-- [ ] [V1|P2] Software airtime limiter with rolling window.
-- [ ] [V1|P2] Per-MAC 1 per 5 s, burst 2.
-- [ ] [V1|P2] Node-wide 12 per minute, burst 3.
+- [~] [V1|P2] Software airtime limiter with rolling window (posts are limited at `/api/send`; airtime is still not measured).
+- [x] [V1|P2] `I,B,H` Per-MAC 1 per 5 s, burst 2 (`mesh_ratelimit.c`, 429 + `Retry-After`).
+- [x] [V1|P2] `I,B,H` Node-wide 12 per minute, burst 3 (one shared bucket, same 5 s refill).
 - [ ] [V1|P2] 25 % control reserve enforced.
 - [ ] [V1|P2] Low-priority packets delayed first.
 - [ ] [V1|P2] Bounded random backoff on busy channel.
@@ -550,7 +550,7 @@ markers, uncertain-time handling.
 - [x] [V1|P3] Captive portal (`I,B`).
 - [ ] [V1|P3] WPA2-PSK AP (removed 2026-11-23; the AP is open).
 - [~] [V1|P3] Lightweight chat page with nickname entry (chat yes, nickname no).
-- [ ] [V1|P3] Post limits applied before queueing.
+- [x] [V1|P3] `I,B,H` Post limits applied before queueing (`/api/send` answers 429 with `Retry-After`).
 - [ ] [V1|P3] Admin actions disabled while the AP is open (no admin actions exist yet).
 - [ ] [V1|P3] Neighbour and signal page.
 - [ ] [V1|P3] Basic admin settings page reachable over local USB only (no login path until V2).
@@ -629,7 +629,7 @@ input never crashes `[x]`; duplicate and hop tests pass `[x]`.
 - [ ] RSSI/SNR storage and signal maths.
 - [ ] Two-way link confirmation.
 - [~] `H` Bounded relay delay (50–300 ms); channel-busy behaviour not modelled.
-- [ ] Software airtime limiter.
+- [~] Post and node rate limits enforced at `/api/send` (`mesh_ratelimit.c`); airtime limiter still open.
 - [~] `H` Six-node scenarios; a 20-node run is still missing.
 
 ### PHASE 3 — V1 security, persistence, UX
