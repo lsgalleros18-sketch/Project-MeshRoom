@@ -16,17 +16,20 @@ int main(void)
 
     uint8_t take[MESH_V3_MAX_PAYLOAD];
     size_t take_length = 0;
-    assert(!mesh_outbox_pop(&outbox, 1234, take, sizeof take, &take_length));
+    uint32_t take_id = 0;
+    assert(!mesh_outbox_take(&outbox, 1234, 0, take, sizeof take, &take_length, &take_id));
 
     uint8_t first[8], second[8];
     payload(first, sizeof first, 1);
     payload(second, sizeof second, 2);
-    assert(mesh_outbox_add(&outbox, 1234, first, sizeof first));
-    assert(mesh_outbox_add(&outbox, 1234, first, sizeof first));   /* duplicate ignored */
+    assert(mesh_outbox_add_id(&outbox, 1234, 5, first, sizeof first));
+    assert(mesh_outbox_add_id(&outbox, 1234, 5, first, sizeof first));   /* duplicate ignored */
     assert(mesh_outbox_count(&outbox) == 1);
-    assert(mesh_outbox_pop(&outbox, 5678, take, sizeof take, &take_length) == false);
-    assert(mesh_outbox_pop(&outbox, 1234, take, sizeof take, &take_length));
-    assert(take_length == sizeof first && !memcmp(take, first, take_length));
+    assert(!mesh_outbox_take(&outbox, 5678, 0, take, sizeof take, &take_length, &take_id));
+    assert(mesh_outbox_take(&outbox, 1234, 0, take, sizeof take, &take_length, &take_id));
+    assert(take_length == sizeof first && !memcmp(take, first, take_length) && take_id == 5);
+    assert(mesh_outbox_count(&outbox) == 1);   /* take copies; it does not remove */
+    assert(mesh_outbox_drop(&outbox, 1234, 5));
     assert(mesh_outbox_count(&outbox) == 0);
 
     /* Malformed entries are refused rather than stored. */
@@ -42,8 +45,8 @@ int main(void)
         assert(mesh_outbox_add(&outbox, (uint16_t)(100 + i), entry, sizeof entry));
     }
     assert(mesh_outbox_count(&outbox) == MESH_OUTBOX_SLOTS);
-    assert(!mesh_outbox_pop(&outbox, 100, take, sizeof take, &take_length));   /* oldest gone */
-    assert(mesh_outbox_pop(&outbox, 101, take, sizeof take, &take_length));
+    assert(!mesh_outbox_take(&outbox, 100, 0, take, sizeof take, &take_length, &take_id)); /* oldest gone */
+    assert(mesh_outbox_take(&outbox, 101, 0, take, sizeof take, &take_length, &take_id));
     payload(entry, sizeof entry, 11);
     assert(!memcmp(take, entry, sizeof entry));
 
@@ -59,14 +62,76 @@ int main(void)
     mesh_outbox_t loaded;
     assert(mesh_outbox_load(&loaded, blob, blob_length));
     assert(mesh_outbox_count(&loaded) == 2);
-    assert(mesh_outbox_pop(&loaded, 4321, take, sizeof take, &take_length));
+    assert(mesh_outbox_take(&loaded, 4321, 0, take, sizeof take, &take_length, &take_id));
     assert(take_length == sizeof second && !memcmp(take, second, take_length));
+    assert(take_id == 0);   /* added without an id */
 
     assert(!mesh_outbox_load(&loaded, blob, blob_length - 1));
     assert(mesh_outbox_count(&loaded) == 0);
     blob[0] = 0;
     assert(!mesh_outbox_load(&loaded, blob, blob_length));
     assert(mesh_outbox_serialize(&outbox, blob, 3) == 0);
+
+    /* Message ids survive the blob and can be dropped by id (a startup mailbox
+     * query names one entry without touching the rest). */
+    mesh_outbox_init(&outbox);
+    payload(first, sizeof first, 3);
+    payload(second, sizeof second, 4);
+    assert(mesh_outbox_add_id(&outbox, 1234, 77, first, sizeof first));
+    assert(mesh_outbox_add_id(&outbox, 1234, 88, second, sizeof second));
+    blob_length = mesh_outbox_serialize(&outbox, blob, sizeof blob);
+    assert(blob_length > 3 && mesh_outbox_load(&loaded, blob, blob_length));
+    mesh_outbox_entry_t snapshot[MESH_OUTBOX_SLOTS];
+    assert(mesh_outbox_snapshot(&loaded, snapshot, MESH_OUTBOX_SLOTS) == 2);
+    assert(snapshot[0].message_id == 77 && snapshot[1].message_id == 88);
+    assert(!mesh_outbox_drop(&loaded, 1234, 99));
+    assert(mesh_outbox_drop(&loaded, 1234, 77));
+    assert(mesh_outbox_count(&loaded) == 1);
+    assert(mesh_outbox_snapshot(&loaded, snapshot, MESH_OUTBOX_SLOTS) == 1);
+    assert(snapshot[0].message_id == 88);
+    assert(mesh_outbox_take(&loaded, 1234, 0, take, sizeof take, &take_length, &take_id));
+    assert(take_id == 88);
+
+    /* A failed replay waits longer each time and is dropped at the cap, so an
+     * absent destination stops being retried. */
+    mesh_outbox_init(&outbox);
+    payload(first, sizeof first, 5);
+    assert(mesh_outbox_add_id(&outbox, 777, 42, first, sizeof first));
+    uint32_t now = 5000;
+    for (unsigned replay = 1; replay <= MESH_OUTBOX_MAX_REPLAYS; ++replay) {
+        assert(mesh_outbox_take(&outbox, 777, now, take, sizeof take, &take_length, &take_id));
+        assert(mesh_outbox_count(&outbox) == 1);
+        uint32_t wait = MESH_OUTBOX_BACKOFF_MS << (replay - 1);
+        bool dropped = mesh_outbox_backoff(&outbox, 777, 42, now);
+        assert(dropped == (replay == MESH_OUTBOX_MAX_REPLAYS));
+        assert(mesh_outbox_count(&outbox) == (dropped ? 0u : 1u));
+        /* Nothing is due during the wait. */
+        assert(!mesh_outbox_take(&outbox, 777, now + wait - 1, take, sizeof take,
+                                 &take_length, &take_id));
+        now += wait;
+    }
+
+    /* An in-flight replay keeps its entry out of the replay path until the ACK
+     * window closes, then the entry is due again. */
+    mesh_outbox_init(&outbox);
+    assert(mesh_outbox_add_id(&outbox, 808, 91, first, sizeof first));
+    assert(mesh_outbox_hold(&outbox, 808, 91, 30000));
+    assert(!mesh_outbox_hold(&outbox, 909, 91, 30000));
+    assert(!mesh_outbox_take(&outbox, 808, 29999, take, sizeof take, &take_length, &take_id));
+    assert(mesh_outbox_count(&outbox) == 1);
+    assert(mesh_outbox_take(&outbox, 808, 30000, take, sizeof take, &take_length, &take_id));
+
+    /* A reboot clears the wait but keeps the spent budget. */
+    mesh_outbox_init(&outbox);
+    assert(mesh_outbox_add_id(&outbox, 777, 7, first, sizeof first));
+    assert(!mesh_outbox_backoff(&outbox, 777, 7, 0));
+    blob_length = mesh_outbox_serialize(&outbox, blob, sizeof blob);
+    assert(blob_length > 3 && mesh_outbox_load(&loaded, blob, blob_length));
+    assert(mesh_outbox_take(&loaded, 777, 0, take, sizeof take, &take_length, &take_id));
+    assert(!mesh_outbox_backoff(&loaded, 777, 7, 0));
+    assert(!mesh_outbox_backoff(&loaded, 777, 7, 0));
+    assert(mesh_outbox_backoff(&loaded, 777, 7, 0));   /* budget spent: dropped */
+    assert(mesh_outbox_count(&loaded) == 0);
 
     return 0;
 }

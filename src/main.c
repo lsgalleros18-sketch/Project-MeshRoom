@@ -30,6 +30,7 @@
 #include "mesh_identity.h"
 #include "mesh_hold.h"
 #include "mesh_outbox.h"
+#include "mesh_mailbox.h"
 #include "mesh_airtime.h"
 
 #include "freertos/FreeRTOS.h"
@@ -111,6 +112,9 @@ static mesh_neighbour_table_t s_neighbours;
 static mesh_identity_table_t s_identity;
 /* radio_task owns the outbox; the counter is mirrored for the drawer. */
 static mesh_outbox_t s_outbox;
+/* Mail this node received and keeps for its accounts, so a sender's startup
+ * query can find out whether a "Failed" message actually landed. */
+static mesh_mailbox_t s_mailbox;
 static mesh_hold_t s_hold;
 static unsigned s_waiting_retry;
 /* This node's signing key. shortcut: stored in plaintext NVS, the same
@@ -445,21 +449,31 @@ static bool mesh_send(const char *destination, const char *to, const char *sende
     return ok;
 }
 
+/* The serialized queues are 0.9 KB and 1.9 KB; keeping them off the 4 KB radio
+ * task stack matters more than reusing the space. Only that task saves, and the
+ * loads run in app_main before it starts, so one buffer each is enough. */
+static uint8_t s_outbox_blob[MESH_OUTBOX_BLOB_MAX];
+static uint8_t s_mailbox_blob[MESH_MAILBOX_BLOB_MAX];
+
 static void outbox_save(void)
 {
-    uint8_t blob[MESH_OUTBOX_BLOB_MAX];
-    size_t length = mesh_outbox_serialize(&s_outbox, blob, sizeof blob);
+    uint8_t *blob = s_outbox_blob;
+    size_t length = mesh_outbox_serialize(&s_outbox, blob, sizeof s_outbox_blob);
     nvs_handle_t h = 0;
-    if (!length || nvs_open("meshroom", NVS_READWRITE, &h) != ESP_OK) return;
-    bool ok = nvs_set_blob(h, "outbox", blob, length) == ESP_OK && nvs_commit(h) == ESP_OK;
-    nvs_close(h);
+    bool ok = length && nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK;
+    if (ok) {
+        ok = nvs_set_blob(h, "outbox", blob, length) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
+    }
+    /* The drawer's retry count is only honest while this write succeeds. */
+    mesh_web_set_queue_persist_failed(!ok);
     if (!ok) printf("[OUTBOX] Could not persist the retry queue\n");
 }
 
 static void outbox_load(void)
 {
-    uint8_t blob[MESH_OUTBOX_BLOB_MAX];
-    size_t length = sizeof blob;
+    uint8_t *blob = s_outbox_blob;
+    size_t length = sizeof s_outbox_blob;
     nvs_handle_t h = 0;
     mesh_outbox_init(&s_outbox);
     if (nvs_open("meshroom", NVS_READONLY, &h) != ESP_OK) return;
@@ -471,10 +485,218 @@ static void outbox_load(void)
     if (s_waiting_retry) printf("[OUTBOX] %u message(s) waiting for their node\n", s_waiting_retry);
 }
 
-/* Resends a queued payload verbatim, so a sealed DM stays sealed.
+static bool s_mailbox_dirty;
+static uint32_t s_mailbox_dirty_ms;
+/* Stores since the last write, so the debounce can be seen folding a burst into
+ * one NVS commit. */
+static unsigned s_mailbox_pending;
+
+static void mailbox_save(void)
+{
+    uint64_t started_us = esp_timer_get_time();
+    uint8_t *blob = s_mailbox_blob;
+    size_t length = mesh_mailbox_serialize(&s_mailbox, blob, sizeof s_mailbox_blob);
+    nvs_handle_t h = 0;
+    bool ok = length && nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK;
+    if (ok) {
+        ok = nvs_set_blob(h, "mailbox", blob, length) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
+    }
+    mesh_web_set_queue_persist_failed(!ok);
+    if (ok) {
+        unsigned added = s_mailbox_pending;
+        s_mailbox_dirty = false;
+        s_mailbox_pending = 0;
+        /* On target: a burst must show one write covering several new messages,
+         * and the radio stack free figure is measured right after the blob work. */
+        printf("[MAILBOX] Wrote %u held, %u new, %u ms; radio stack high-water %u B\n",
+               mesh_mailbox_count(&s_mailbox), added,
+               (unsigned)((esp_timer_get_time() - started_us) / 1000),
+               (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    } else {
+        printf("[MAILBOX] Could not persist the mailbox\n");
+    }
+}
+
+#define RADIO_TASK_STACK 4096
+
+/* High-water is a minimum, so one line a minute is enough to see the low point
+ * with or without a burst. */
+static void radio_stack_report(void)
+{
+    static uint32_t last_ms;
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (now_ms - last_ms < 60000) return;
+    last_ms = now_ms;
+    printf("[STACK] radio high-water %u B free of %u\n",
+           (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)RADIO_TASK_STACK);
+}
+
+/* A DM lands on almost every RX frame, so the blob write is debounced to one
+ * per MESH_MAILBOX_FLUSH_MS rather than one per message.
+ * shortcut: a power cut inside that window loses the received copy, upgrade to a
+ * write-through diary if mail must survive an immediate cut. The sender still
+ * holds the message queued and replays it, so the loss is recoverable. */
+#define MESH_MAILBOX_FLUSH_MS 2000u
+
+static void mailbox_changed(void)
+{
+    if (!s_mailbox_dirty) s_mailbox_dirty_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    s_mailbox_dirty = true;
+    ++s_mailbox_pending;
+    mesh_web_set_mailbox_held(mesh_mailbox_count(&s_mailbox));
+}
+
+static void mailbox_flush(void)
+{
+    if (!s_mailbox_dirty) return;
+    if ((uint32_t)(esp_timer_get_time() / 1000) - s_mailbox_dirty_ms < MESH_MAILBOX_FLUSH_MS) return;
+    mailbox_save();
+}
+
+/* Expiry is measured against uptime, so a saved deadline means nothing after a
+ * reboot. Reloading therefore re-arms each lifetime instead of treating the old
+ * absolute value as expired: uncertain time never deletes mail. The mailbox is
+ * slot-bounded, so a node that reboots often holds at most eight messages, not
+ * an unbounded backlog. */
+static void mailbox_load(void)
+{
+    uint8_t *blob = s_mailbox_blob;
+    size_t length = sizeof s_mailbox_blob;
+    nvs_handle_t h = 0;
+    mesh_mailbox_init(&s_mailbox);
+    if (nvs_open("meshroom", NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_blob(h, "mailbox", blob, &length) == ESP_OK &&
+        mesh_mailbox_load(&s_mailbox, blob, length)) {
+        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        for (unsigned i = 0; i < MESH_MAILBOX_SLOTS; ++i) {
+            mesh_mailbox_entry_t *e = &s_mailbox.entries[i];
+            if (e->used) e->expires_ms = now_ms + MESH_MAILBOX_DEFAULT_LIFETIME_MS;
+        }
+    }
+    nvs_close(h);
+    mesh_web_set_mailbox_held(mesh_mailbox_count(&s_mailbox));
+    if (mesh_mailbox_count(&s_mailbox))
+        printf("[MAILBOX] %u message(s) held for this node\n",
+               mesh_mailbox_count(&s_mailbox));
+}
+
+/* Drops mail past its lifetime and persists the result. */
+static void mailbox_maintain(void)
+{
+    unsigned before = mesh_mailbox_count(&s_mailbox);
+    if (!before) return;
+    mesh_mailbox_expire(&s_mailbox, (uint32_t)(esp_timer_get_time() / 1000));
+    unsigned after = mesh_mailbox_count(&s_mailbox);
+    if (after == before) return;
+    printf("[MAILBOX] Dropped %u expired message(s)\n", before - after);
+    mesh_web_set_mailbox_held(after);
+    mailbox_save();
+}
+
+/* One mailbox control frame: a query to a destination, or its answer back. */
+static bool queue_mailbox_frame(uint16_t to_node, uint8_t op, uint16_t sender_node,
+                                uint32_t message_id)
+{
+    if (!to_node) return false;
+    uint64_t seq = take_counter(&s_seq_block, "seq_next");
+    uint64_t nonce = seq ? take_counter(&s_nonce_block, "nonce_next") : 0;
+    if (!seq || !nonce) return false;
+    mesh_v3_frame_t frame = { .type = MESH_TYPE_MAILBOX, .destination_node = to_node,
+        .origin_node = s_self_node, .origin_seq = seq,
+        .origin_hop_limit = MESH_V3_MAX_HOP_LIMIT, .remaining_hops = MESH_V3_MAX_HOP_LIMIT,
+        .tx_node = s_self_node, .nonce_prefix = s_nonce_prefix, .nonce_counter = nonce,
+        .payload_length = MESH_MAILBOX_QUERY_SIZE };
+    if (!mesh_v3_mailbox_encode(op, sender_node, message_id, frame.payload)) return false;
+    tx_item_t item = { .type = MESH_TYPE_MAILBOX };
+    size_t length = 0;
+    if (!mesh_node_seal(&s_key, &frame, item.bytes, sizeof item.bytes, &length)) return false;
+    item.length = (uint16_t)length;
+    if (xQueueSend(s_tx_control_queue, &item, 0) != pdTRUE) { ++s_tx_control_overflows; return false; }
+    return true;
+}
+
+/* Destinations already asked while they were in range. RAM only: after a reboot
+ * every queue entry gets asked again, which is the point. A query sent at boot
+ * never answers if the peer is away, so it is not recorded here. */
+static uint16_t s_queried_node[MESH_OUTBOX_SLOTS];
+static unsigned s_queried_count;
+
+/* Asks one node whether the mail queued for it already arrived. True when a
+ * query went out now, so the caller waits for the answer instead of replaying;
+ * false when the node was asked before or holds nothing we could name.
+ * record is true only when the node was just heard, so the answer can come. */
+static bool outbox_query_node(uint16_t node, bool record)
+{
+    for (unsigned i = 0; i < s_queried_count; ++i)
+        if (s_queried_node[i] == node) return false;
+    mesh_outbox_entry_t entries[MESH_OUTBOX_SLOTS];
+    size_t count = mesh_outbox_snapshot(&s_outbox, entries, MESH_OUTBOX_SLOTS);
+    bool asked = false;
+    for (size_t i = 0; i < count; ++i)
+        if (entries[i].node == node && entries[i].message_id &&
+            queue_mailbox_frame(node, MESH_MAILBOX_OP_QUERY, s_self_node,
+                                entries[i].message_id)) asked = true;
+    if (!asked) return false;
+    /* Full: forget the oldest mark, which costs one repeated query rather than
+     * a node whose replay is blocked for the rest of the boot. */
+    if (record) {
+        if (s_queried_count == MESH_OUTBOX_SLOTS) {
+            memmove(&s_queried_node[0], &s_queried_node[1],
+                    sizeof s_queried_node[0] * (MESH_OUTBOX_SLOTS - 1));
+            --s_queried_count;
+        }
+        s_queried_node[s_queried_count++] = node;
+    }
+    printf("[OUTBOX] Asked node %u whether its queued mail already arrived\n", (unsigned)node);
+    return true;
+}
+
+/* Startup query: same question for every node holding mail of ours. A PRESENT
+ * answer removes the entry, so a message that landed is never replayed. */
+static void outbox_query_pending(void)
+{
+    mesh_outbox_entry_t entries[MESH_OUTBOX_SLOTS];
+    size_t count = mesh_outbox_snapshot(&s_outbox, entries, MESH_OUTBOX_SLOTS);
+    for (size_t i = 0; i < count; ++i) (void)outbox_query_node(entries[i].node, false);
+}
+
+/* Replays the manager is still tracking for an ACK. Its ACK clears the queued
+ * entry and its expiry backs the entry off, so a replay that never lands is not
+ * dropped as if it had been delivered. */
+#define MESH_REPLAY_HOLD_MS 20000u   /* covers the three ACK windows: 2 + 4 + 8 s */
+static struct { uint32_t seq; uint16_t node; uint32_t id; } s_replays[MESH_OUTBOX_SLOTS];
+
+static void replay_track(uint32_t seq, uint16_t node, uint32_t id)
+{
+    for (unsigned i = 0; i < MESH_OUTBOX_SLOTS; ++i) {
+        if (s_replays[i].seq) continue;
+        s_replays[i].seq = seq;
+        s_replays[i].node = node;
+        s_replays[i].id = id;
+        return;
+    }
+    /* One live replay per queued entry, so this only happens if the outbox was
+     * rewritten underneath us; the oldest pairing is the safest to forget. */
+    s_replays[0].seq = seq;
+    s_replays[0].node = node;
+    s_replays[0].id = id;
+}
+
+static bool replay_find(uint32_t seq, unsigned *out)
+{
+    for (unsigned i = 0; i < MESH_OUTBOX_SLOTS; ++i)
+        if (s_replays[i].seq && s_replays[i].seq == seq) { *out = i; return true; }
+    return false;
+}
+
+/* Resends a queued payload verbatim, so a sealed DM stays sealed. Unlike the
+ * original send this reserves a pending slot, so the ACK path can confirm it and
+ * the expiry path can fail it; sent_seq names the replay for both.
  * Acquires s_manager_mutex internally: callers must not hold it (handle_received_frame
  * does not; it runs in the radio loop with no manager lock). */
-static bool transmit_stored(const char *destination, const uint8_t *payload, size_t payload_length)
+static bool transmit_stored(const char *destination, const uint8_t *payload,
+                            size_t payload_length, uint32_t *sent_seq)
 {
     xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
     if (strcmp(s_node_id, "NODE_UNSET") == 0 || s_self_node == 0 || payload_length == 0 ||
@@ -488,6 +710,18 @@ static bool transmit_stored(const char *destination, const uint8_t *payload, siz
         xSemaphoreGive(s_manager_mutex);
         return false;
     }
+    uint32_t allocated = 0;
+    int slot = mesh_manager_reserve(&s_message_manager, s_node_id, destination, payload,
+                                    payload_length, &allocated);
+    if (slot < 0) {
+        xSemaphoreGive(s_manager_mutex);
+        printf("[OUTBOX] Replay to %s has no pending slot; it stays queued\n", destination);
+        return false;
+    }
+    mesh_pending_entry_t *pending = &s_message_manager.pending[slot];
+    pending->origin_seq = seq;
+    pending->message_id = (uint32_t)seq;
+    pending->local_handle = 0;   /* no web row: the sender already reports Failed */
     mesh_v3_frame_t frame = { .type = MESH_TYPE_DATA,
         .destination_node = (uint16_t)node_number(destination),
         .origin_node = s_self_node, .origin_seq = seq,
@@ -495,14 +729,15 @@ static bool transmit_stored(const char *destination, const uint8_t *payload, siz
         .tx_node = s_self_node, .nonce_prefix = s_nonce_prefix, .nonce_counter = nonce,
         .payload_length = (uint8_t)payload_length };
     memcpy(frame.payload, payload, payload_length);
-    /* No pending slot and no history: this is a best-effort replay of a message
-     * the sender already reports as failed. */
-    tx_item_t item = { .message_id = (uint32_t)seq, .type = MESH_TYPE_DATA };
+    tx_item_t item = { .message_id = (uint32_t)seq, .type = MESH_TYPE_DATA, .awaiting_ack = true };
     size_t length = 0;
     bool ok = mesh_node_seal(&s_key, &frame, item.bytes, sizeof item.bytes, &length);
     item.length = (uint16_t)length;
     if (ok) ok = xQueueSend(s_data_queue, &item, 0) == pdTRUE;
+    if (ok) mesh_manager_commit(&s_message_manager, (size_t)slot);
+    else mesh_manager_release(&s_message_manager, (size_t)slot);
     xSemaphoreGive(s_manager_mutex);
+    if (ok && sent_seq) *sent_seq = (uint32_t)seq;
     if (ok) printf("[TX] Replayed a queued message to %s\n", destination);
     return ok;
 }
@@ -701,6 +936,20 @@ static void mesh_on_ack(uint32_t origin_seq_low, uint16_t from)
     if (matched) {
         if (local_handle) mesh_web_delivered(local_handle);
         printf("[ACK] Received from %u; seq %u; delivery confirmed\n", (unsigned)from, (unsigned)origin_seq_low);
+        /* A confirmed replay is the one case where the queued entry is done. */
+        unsigned replay = 0;
+        if (replay_find(origin_seq_low, &replay)) {
+            uint16_t node = s_replays[replay].node;
+            uint32_t id = s_replays[replay].id;
+            s_replays[replay].seq = 0;
+            if (mesh_outbox_drop(&s_outbox, node, id)) {
+                s_waiting_retry = mesh_outbox_count(&s_outbox);
+                mesh_web_set_waiting_retry(s_waiting_retry);
+                outbox_save();
+                printf("[OUTBOX] Replay to node %u confirmed; queue entry cleared\n",
+                       (unsigned)node);
+            }
+        }
     }
 }
 
@@ -798,17 +1047,33 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
                                      (uint32_t)(esp_timer_get_time() / 1000));
         xSemaphoreGive(s_neighbour_mutex);
 
-        /* A node that just spoke is reachable: hand it one queued message.
+        /* A node that just spoke is reachable: ask it once whether the mail we
+         * hold for it already landed, and only replay on a later hearing. That
+         * keeps a message that arrived from being sent twice. The outbox then
+         * decides whether that entry is due, so a destination that keeps
+         * failing is retried on a widening gap and eventually given up on.
          * transmit_stored() takes s_manager_mutex itself, and outbox_save() runs
          * after it returns, so neither is held under s_neighbour_mutex. */
         uint8_t queued[MESH_V3_MAX_PAYLOAD];
         size_t queued_length = 0;
-        if (mesh_outbox_pop(&s_outbox, frame.origin_node, queued, sizeof queued, &queued_length)) {
+        uint32_t queued_id = 0;
+        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        if (!outbox_query_node(frame.origin_node, true) &&
+            mesh_outbox_take(&s_outbox, frame.origin_node, now_ms, queued, sizeof queued,
+                             &queued_length, &queued_id)) {
             char queued_destination[6];
             node_string(frame.origin_node, queued_destination);
-            if (!transmit_stored(queued_destination, queued, queued_length)) {
-                /* Keep it: the node may be out of airtime rather than gone. */
-                (void)mesh_outbox_add(&s_outbox, frame.origin_node, queued, queued_length);
+            uint32_t replay_seq = 0;
+            if (transmit_stored(queued_destination, queued, queued_length, &replay_seq)) {
+                /* The entry stays queued: its ACK clears it, its expiry backs it
+                 * off. The hold keeps it out of the replay path meanwhile. */
+                replay_track(replay_seq, frame.origin_node, queued_id);
+                (void)mesh_outbox_hold(&s_outbox, frame.origin_node, queued_id,
+                                       now_ms + MESH_REPLAY_HOLD_MS);
+            } else if (mesh_outbox_backoff(&s_outbox, frame.origin_node, queued_id, now_ms)) {
+                printf("[OUTBOX] Gave up on message %u to node %u after %u replays\n",
+                       (unsigned)queued_id, (unsigned)frame.origin_node,
+                       (unsigned)MESH_OUTBOX_MAX_REPLAYS);
             }
             s_waiting_retry = mesh_outbox_count(&s_outbox);
             mesh_web_set_waiting_retry(s_waiting_retry);
@@ -874,6 +1139,42 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
                     }
                 xSemaphoreGive(s_neighbour_mutex);
             }
+        } else if (frame.type == MESH_TYPE_MAILBOX) {
+            uint8_t op = 0; uint16_t sender_node = 0; uint32_t message_id = 0;
+            if (mesh_v3_mailbox_decode(frame.payload, frame.payload_length, &op,
+                                       &sender_node, &message_id)) {
+                if (op == MESH_MAILBOX_OP_QUERY) {
+                    /* Only this node may speak for its own mailbox. */
+                    if (frame.destination_node == s_self_node) {
+                        bool present = mesh_mailbox_has(&s_mailbox, sender_node, message_id);
+                        (void)queue_mailbox_frame(frame.origin_node,
+                                                  present ? MESH_MAILBOX_OP_PRESENT
+                                                          : MESH_MAILBOX_OP_ABSENT,
+                                                  sender_node, message_id);
+                        printf("[MAILBOX] Query from node %u for message %u: %s\n",
+                               (unsigned)sender_node, (unsigned)message_id,
+                               present ? "held" : "absent");
+                    }
+                } else if (sender_node == s_self_node) {
+                    /* An answer to our startup query. PRESENT means the retry is
+                     * pointless, so the entry goes; anything else keeps it. */
+                    if (op == MESH_MAILBOX_OP_PRESENT) {
+                        if (mesh_outbox_drop(&s_outbox, frame.origin_node, message_id)) {
+                            s_waiting_retry = mesh_outbox_count(&s_outbox);
+                            mesh_web_set_waiting_retry(s_waiting_retry);
+                            outbox_save();
+                            printf("[OUTBOX] Node %u already holds message %u; retry dropped\n",
+                                   (unsigned)frame.origin_node, (unsigned)message_id);
+                        }
+                    } else {
+                        printf("[OUTBOX] Node %u does not hold message %u; it stays queued\n",
+                               (unsigned)frame.origin_node, (unsigned)message_id);
+                    }
+                }
+            }
+        } else if (frame.type == MESH_TYPE_ROUTE) {
+            /* Route records are no longer consumed here; the mesh_route module
+             * and its host tests remain available for a future routing pass. */
         } else {
             mesh_data_view_t message;
             uint8_t plaintext[MESH_V3_MAX_PAYLOAD];
@@ -886,6 +1187,21 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
             }
             if (readable) {
                 deliver_message(frame.origin_node, frame.destination_node, &message);
+                /* Keep a copy for this node's own accounts. Relayed mail is not
+                 * ours to hold: the destination keeps its own mailbox. The
+                 * sealed payload is stored verbatim, so the copy stays sealed. */
+                if (frame.destination_node == s_self_node) {
+                    char account[MESH_V3_MAX_TO_BYTES + 1] = "";
+                    if (message.to && message.to_length) {
+                        memcpy(account, message.to, message.to_length);
+                        account[message.to_length] = 0;
+                    }
+                    if (mesh_mailbox_add(&s_mailbox, frame.origin_node, account,
+                                         (uint32_t)frame.origin_seq, frame.payload,
+                                         frame.payload_length,
+                                         (uint32_t)(esp_timer_get_time() / 1000), 0))
+                        mailbox_changed();
+                }
                 if (((++accepted_count) & 63U) == 1U)
                     printf("[RX] %u messages accepted; last from %u (%s), RSSI %d dBm\n",
                            (unsigned)accepted_count, (unsigned)frame.origin_node,
@@ -1248,9 +1564,28 @@ static void mesh_expire_pending(void)
 
     for (size_t i = 0; i < count; ++i) {
         if (!expired[i].retry) {
+            unsigned replay = 0;
+            if (replay_find((uint32_t)expired[i].origin_seq, &replay)) {
+                /* The peer never acknowledged this replay: count it against the
+                 * entry's budget instead of treating it as delivered. */
+                uint16_t node = s_replays[replay].node;
+                uint32_t id = s_replays[replay].id;
+                s_replays[replay].seq = 0;
+                outbox_changed = true;
+                if (mesh_outbox_backoff(&s_outbox, node, id, now_ms))
+                    printf("[OUTBOX] Gave up on message %u to node %u after %u replays\n",
+                           (unsigned)id, (unsigned)node, (unsigned)MESH_OUTBOX_MAX_REPLAYS);
+                else
+                    printf("[OUTBOX] Replay to node %u went unacknowledged; backing off\n",
+                           (unsigned)node);
+                s_waiting_retry = mesh_outbox_count(&s_outbox);
+                mesh_manager_release(&s_message_manager, expired[i].slot);
+                continue;
+            }
             if (expired[i].payload_length &&
-                mesh_outbox_add(&s_outbox, node_number(expired[i].destination), expired[i].payload,
-                                expired[i].payload_length)) {
+                mesh_outbox_add_id(&s_outbox, node_number(expired[i].destination),
+                                   (uint32_t)expired[i].origin_seq, expired[i].payload,
+                                   expired[i].payload_length)) {
                 s_waiting_retry = mesh_outbox_count(&s_outbox);
                 outbox_changed = true;   /* NVS write deferred: no I/O under this mutex */
             } else {
@@ -1429,6 +1764,9 @@ static void radio_task(void *arg)
 
         /* Turn expired ACK deadlines into a retry or a released slot. */
         mesh_expire_pending();
+        mailbox_maintain();
+        mailbox_flush();
+        radio_stack_report();
         xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
         mesh_neighbour_tick(&s_neighbours, (uint32_t)(esp_timer_get_time() / 1000));
         xSemaphoreGive(s_neighbour_mutex);
@@ -1555,6 +1893,7 @@ void app_main(void)
     mesh_hold_init(&s_hold);
     identity_key_load();
     outbox_load();
+    mailbox_load();
     size_t dedup_capacity=MESH_DEDUP_LIMIT;
     s_dedup_entries=heap_caps_malloc(dedup_capacity*sizeof(mesh_dedup_entry_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!s_dedup_entries){dedup_capacity=1024;s_dedup_entries=heap_caps_malloc(dedup_capacity*sizeof(mesh_dedup_entry_t),MALLOC_CAP_8BIT);}
@@ -1565,6 +1904,7 @@ void app_main(void)
     if(storage_result!=ESP_OK)printf("[WARN] Persistent storage unavailable: %s; LoRa messaging remains enabled.\n",esp_err_to_name(storage_result));
     mesh_web_set_sender(mesh_send);
     announce_identity();
+    outbox_query_pending();
     mesh_web_set_neighbours_source(neighbours_for_web);
     mesh_web_set_airtime_source(web_airtime_wait);
     /* shortcut: a fresh boot starts with no airtime credit, so the first message
@@ -1576,7 +1916,7 @@ void app_main(void)
     BaseType_t radio_created = xTaskCreate(
         radio_task,
         "meshrooom_radio",
-        4096,
+        RADIO_TASK_STACK,
         NULL,
         6,
         NULL

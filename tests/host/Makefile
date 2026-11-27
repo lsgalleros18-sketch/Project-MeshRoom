@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -I../../../.pio/packages/framework-espidf/components/freertos/FreeRTOS-Kernel/include
 
 .PHONY: test clean
-test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route
+test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route test_mailbox
 
 test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c
 	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
@@ -66,6 +66,9 @@ test_identity: test_identity.c ../../src/mesh_identity.c ../../src/mesh_identity
 
 test_outbox: test_outbox.c ../../src/mesh_outbox.c ../../src/mesh_outbox.h ../../src/mesh_protocol.h
 	$(CC) $(CFLAGS) -I../../src test_outbox.c ../../src/mesh_outbox.c -o $@
+
+test_mailbox: test_mailbox.c ../../src/mesh_mailbox.c ../../src/mesh_mailbox.h ../../src/mesh_protocol.h
+	$(CC) $(CFLAGS) -I../../src test_mailbox.c ../../src/mesh_mailbox.c -o $@
 	./$@
 
 test_hold: test_hold.c ../../src/mesh_hold.c ../../src/mesh_hold.h ../../src/mesh_protocol.h
@@ -77,4 +80,4 @@ test_route: test_route.c ../../src/mesh_route.c ../../src/mesh_route.h ../../src
 	./$@
 
 clean:
-	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route
+	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route test_mailbox

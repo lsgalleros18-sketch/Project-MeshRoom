@@ -207,7 +207,7 @@ static bool v3_node_valid(uint16_t node) { return node >= 1 && node <= 9999; }
 static bool v3_type_valid(uint8_t type)
 {
     return type == MESH_TYPE_DATA || type == MESH_TYPE_ACK || type == MESH_TYPE_HELLO ||
-           type == MESH_TYPE_IDENTITY || type == MESH_TYPE_ROUTE;
+           type == MESH_TYPE_IDENTITY || type == MESH_TYPE_ROUTE || type == MESH_TYPE_MAILBOX;
 }
 
 /* C.1 freezes DATA and ACK payloads; the HELLO payload is defined and
@@ -220,6 +220,9 @@ static bool v3_payload_valid(uint8_t type, const uint8_t *payload, uint8_t lengt
         return mesh_v3_sealed_dm_decode(payload, length, &nonce, &sealed, &sealed_length);
     }
     if (type == MESH_TYPE_ACK) return length == MESH_V3_ACK_PAYLOAD_SIZE;
+    if (type == MESH_TYPE_MAILBOX)
+        return mesh_v3_mailbox_decode(payload, length, &(uint8_t){0}, &(uint16_t){0},
+                                      &(uint32_t){0});
     if (type == MESH_TYPE_IDENTITY)
         return mesh_v3_identity_decode(payload, length, &(mesh_identity_view_t){0});
     if (type == MESH_TYPE_ROUTE) {
@@ -405,6 +408,34 @@ bool mesh_v3_ack_decode(const uint8_t *payload, size_t length,
     if (!v3_node_valid(node)) return false;
     *origin_node = node;
     *origin_seq = v3_get64(payload + 2);
+    return true;
+}
+
+bool mesh_v3_mailbox_encode(uint8_t op, uint16_t sender_node, uint32_t message_id,
+                            uint8_t out[MESH_MAILBOX_QUERY_SIZE])
+{
+    if (!out || !v3_node_valid(sender_node) || op > MESH_MAILBOX_OP_ABSENT) return false;
+    out[0] = op;
+    v3_put16(out + 1, sender_node);
+    out[3] = (uint8_t)(message_id & 0xFF);
+    out[4] = (uint8_t)((message_id >> 8) & 0xFF);
+    out[5] = (uint8_t)((message_id >> 16) & 0xFF);
+    out[6] = (uint8_t)((message_id >> 24) & 0xFF);
+    return true;
+}
+
+bool mesh_v3_mailbox_decode(const uint8_t *payload, size_t length, uint8_t *op,
+                            uint16_t *sender_node, uint32_t *message_id)
+{
+    if (!payload || !op || !sender_node || !message_id ||
+        length != MESH_MAILBOX_QUERY_SIZE) return false;
+    if (payload[0] > MESH_MAILBOX_OP_ABSENT) return false;
+    uint16_t node = v3_get16(payload + 1);
+    if (!v3_node_valid(node)) return false;
+    *op = payload[0];
+    *sender_node = node;
+    *message_id = (uint32_t)payload[3] | ((uint32_t)payload[4] << 8) |
+                  ((uint32_t)payload[5] << 16) | ((uint32_t)payload[6] << 24);
     return true;
 }
 

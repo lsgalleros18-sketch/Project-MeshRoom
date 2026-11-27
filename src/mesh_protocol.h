@@ -95,6 +95,14 @@ mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t length,
  * user@node. Carries no key material: see the D2 decision in MASTERLIST.md. */
 #define MESH_TYPE_IDENTITY 0x04
 #define MESH_TYPE_ROUTE 0x05
+/* Sender query against the recipient's mailbox: did this message arrive?
+ * Payload is [op][sender u16][message id u32]. A node that has never heard of
+ * the message answers absent; silence means it never got the query. */
+#define MESH_TYPE_MAILBOX 0x06
+#define MESH_MAILBOX_QUERY_SIZE 7
+#define MESH_MAILBOX_OP_QUERY 0
+#define MESH_MAILBOX_OP_PRESENT 1
+#define MESH_MAILBOX_OP_ABSENT 2
 #define MESH_V3_HEADER_SIZE 32
 #define MESH_V3_TAG_SIZE 16
 #define MESH_V3_MAX_PAYLOAD 207
@@ -187,6 +195,10 @@ bool mesh_v3_payload_decode(const uint8_t *payload, size_t length,
                             mesh_data_view_t *out);
 /* Longest text that fits beside a name of this length, capped by C.1. */
 size_t mesh_v3_max_message_bytes(size_t name_length);
+bool mesh_v3_mailbox_encode(uint8_t op, uint16_t sender_node, uint32_t message_id,
+                            uint8_t out[MESH_MAILBOX_QUERY_SIZE]);
+bool mesh_v3_mailbox_decode(const uint8_t *payload, size_t length, uint8_t *op,
+                            uint16_t *sender_node, uint32_t *message_id);
 bool mesh_v3_ack_encode(uint16_t origin_node, uint64_t origin_seq,
                         uint8_t out[MESH_V3_ACK_PAYLOAD_SIZE]);
 bool mesh_v3_ack_decode(const uint8_t *payload, size_t length,

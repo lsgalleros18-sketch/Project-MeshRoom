@@ -92,8 +92,10 @@ them:
 
 - Frames are encrypted with a build-time development key unless a key is stored
   in NVS; per-mesh key provisioning and rotation are not implemented.
-- The outbox is RAM-only, so an unconfirmed message is lost on reboot
-  (V2 Phase 7 defines durable queues).
+- The outbox and the recipient mailbox are NVS blobs with fixed slot counts, so
+  both are bounded rather than RAM-only; a queue that overflows drops its oldest
+  entry, and mail expiry is measured against uptime, so it is re-armed on boot
+  until a wall clock exists (V2 Phase 7 lists the remaining queue items).
 - Recovered history is stamped with the current uptime, so its timestamps read
   as boot time; per-node arrival order is preserved.
 - `spi_device_transmit` has no timeout, so a stuck bus stalls the radio task.

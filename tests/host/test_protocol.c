@@ -71,6 +71,18 @@ int main(void) {
            v3ack_node == 321 && v3ack_seq == 0x0102030405060708ULL);
     assert(!mesh_v3_ack_encode(0, 1, v3ack));
     assert(!mesh_v3_ack_decode(v3ack, sizeof(v3ack) - 1, &v3ack_node, &v3ack_seq));
+    /* Mailbox query: op, sender and message id round-trip; bad ops and short
+     * payloads are refused so a malformed query cannot be answered. */
+    uint8_t v3mb[MESH_MAILBOX_QUERY_SIZE], v3mb_op = 0xFF; uint16_t v3mb_node = 0;
+    uint32_t v3mb_id = 0;
+    assert(mesh_v3_mailbox_encode(MESH_MAILBOX_OP_PRESENT, 321, 0xDEADBEEF, v3mb));
+    assert(mesh_v3_mailbox_decode(v3mb, sizeof(v3mb), &v3mb_op, &v3mb_node, &v3mb_id) &&
+           v3mb_op == MESH_MAILBOX_OP_PRESENT && v3mb_node == 321 && v3mb_id == 0xDEADBEEFU);
+    assert(!mesh_v3_mailbox_encode(MESH_MAILBOX_OP_ABSENT + 1, 321, 1, v3mb));
+    assert(!mesh_v3_mailbox_encode(MESH_MAILBOX_OP_QUERY, 0, 1, v3mb));
+    assert(!mesh_v3_mailbox_decode(v3mb, sizeof(v3mb) - 1, &v3mb_op, &v3mb_node, &v3mb_id));
+    v3mb[0] = 9;
+    assert(!mesh_v3_mailbox_decode(v3mb, sizeof(v3mb), &v3mb_op, &v3mb_node, &v3mb_id));
     mesh_v3_frame_t vf = {0}, vg;
     uint8_t v3f[MESH_V3_MAX_FRAME], v3bad[MESH_V3_MAX_FRAME]; size_t v3n = 0;
     assert(mesh_v3_payload_encode("Lloyd", "hello", vf.payload, sizeof(vf.payload), &v3plen));

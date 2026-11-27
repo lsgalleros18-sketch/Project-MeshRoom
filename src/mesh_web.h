@@ -46,6 +46,11 @@ void mesh_web_incoming(const char *source, const char *destination, const char *
 unsigned mesh_web_enabled_accounts(char names[][MESH_V3_MAX_TO_BYTES + 1], unsigned max);
 /* Messages the node is holding until their destination is heard again. */
 void mesh_web_set_waiting_retry(unsigned count);
+/* True when the last outbox or mailbox write failed, so the quota shown is not
+ * backed by flash. */
+void mesh_web_set_queue_persist_failed(bool failed);
+/* Mail this node is holding for its own accounts. */
+void mesh_web_set_mailbox_held(unsigned count);
 void mesh_web_tx_result(uint32_t local_handle, bool success, bool awaiting_ack);
 void mesh_web_delivered(uint32_t local_handle);
 #endif
