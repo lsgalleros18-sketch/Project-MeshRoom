@@ -458,7 +458,8 @@ static uint8_t s_mailbox_blob[MESH_MAILBOX_BLOB_MAX];
 static void outbox_save(void)
 {
     uint8_t *blob = s_outbox_blob;
-    size_t length = mesh_outbox_serialize(&s_outbox, blob, sizeof s_outbox_blob);
+    size_t length = mesh_outbox_serialize(&s_outbox, blob, sizeof s_outbox_blob,
+                                          (uint32_t)(esp_timer_get_time() / 1000));
     nvs_handle_t h = 0;
     bool ok = length && nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK;
     if (ok) {
@@ -478,7 +479,8 @@ static void outbox_load(void)
     mesh_outbox_init(&s_outbox);
     if (nvs_open("meshroom", NVS_READONLY, &h) != ESP_OK) return;
     if (nvs_get_blob(h, "outbox", blob, &length) == ESP_OK)
-        (void)mesh_outbox_load(&s_outbox, blob, length);
+        (void)mesh_outbox_load(&s_outbox, blob, length,
+                               (uint32_t)(esp_timer_get_time() / 1000));
     nvs_close(h);
     s_waiting_retry = mesh_outbox_count(&s_outbox);
     mesh_web_set_waiting_retry(s_waiting_retry);
@@ -522,6 +524,17 @@ static void mailbox_save(void)
 
 /* High-water is a minimum, so one line a minute is enough to see the low point
  * with or without a burst. */
+/* Cheap enough to sample every loop: four entries and two stores. Saving only
+ * when an age actually moved keeps a queue that never changes off the flash. */
+static void outbox_maintain(void)
+{
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (mesh_outbox_age_refresh(&s_outbox, now_ms)) outbox_save();
+    uint32_t oldest_ms = 0;
+    unsigned stale = mesh_outbox_stale(&s_outbox, now_ms, &oldest_ms);
+    mesh_web_set_outbox_stale(stale, stale ? (unsigned)(oldest_ms / 3600000u) : 0u);
+}
+
 static void radio_stack_report(void)
 {
     static uint32_t last_ms;
@@ -1585,7 +1598,7 @@ static void mesh_expire_pending(void)
             if (expired[i].payload_length &&
                 mesh_outbox_add_id(&s_outbox, node_number(expired[i].destination),
                                    (uint32_t)expired[i].origin_seq, expired[i].payload,
-                                   expired[i].payload_length)) {
+                                   expired[i].payload_length, (uint32_t)now_ms)) {
                 s_waiting_retry = mesh_outbox_count(&s_outbox);
                 outbox_changed = true;   /* NVS write deferred: no I/O under this mutex */
             } else {
@@ -1766,6 +1779,7 @@ static void radio_task(void *arg)
         mesh_expire_pending();
         mailbox_maintain();
         mailbox_flush();
+        outbox_maintain();
         radio_stack_report();
         xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
         mesh_neighbour_tick(&s_neighbours, (uint32_t)(esp_timer_get_time() / 1000));

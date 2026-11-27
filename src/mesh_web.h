@@ -51,6 +51,8 @@ void mesh_web_set_waiting_retry(unsigned count);
 void mesh_web_set_queue_persist_failed(bool failed);
 /* Mail this node is holding for its own accounts. */
 void mesh_web_set_mailbox_held(unsigned count);
+/* Entries failing for over a day: how many, and how long the oldest has waited. */
+void mesh_web_set_outbox_stale(unsigned count, unsigned oldest_hours);
 void mesh_web_tx_result(uint32_t local_handle, bool success, bool awaiting_ack);
 void mesh_web_delivered(uint32_t local_handle);
 #endif

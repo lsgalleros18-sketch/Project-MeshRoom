@@ -72,6 +72,7 @@ static volatile unsigned s_waiting_retry;
 /* The last queue write failed, so the retry count is not what a reboot sees. */
 static volatile bool s_queue_persist_failed;
 static volatile unsigned s_mailbox_held;
+static volatile unsigned s_outbox_stale,s_outbox_stale_hours;
 static mesh_rl_t s_ratelimit;
 /* Renames get their own buckets so chat cannot spend a rename allowance and a
  * rename flood cannot silence the chat. */
@@ -272,7 +273,7 @@ static esp_err_t state_handler(httpd_req_t *r)
         n=snprintf(json+u,sizeof(json)-u,"%u,\"radio\":",count);u+=(size_t)n;if(!json_append_string(json,sizeof(json),&u,radio))return ESP_ERR_NO_MEM;
         size_t history_used=0,awaiting=0,pending_used=0;xSemaphoreTake(s_storage_lock,portMAX_DELAY);for(size_t i=0;i<HISTORY_CAPACITY;++i)if(s_history[i].used){++history_used;if(strcmp(s_history[i].status,"Sent, awaiting confirmation")==0)++awaiting;}xSemaphoreGive(s_storage_lock);
         portENTER_CRITICAL(&s_status_mux);for(size_t i=0;i<STATUS_CAPACITY;++i)if(s_outbound[i].used&&s_outbound[i].id&&!s_outbound[i].broadcast&&(s_outbound[i].state==STATUS_QUEUED||s_outbound[i].state==STATUS_AWAITING))++pending_used;portEXIT_CRITICAL(&s_status_mux);
-        n=snprintf(json+u,sizeof(json)-u,",\"radio_version\":%u,\"max_message_bytes\":%u,\"max_name_bytes\":%u,\"boot_id\":%u,\"history_capacity\":%u,\"history_used\":%u,\"awaiting_confirmation\":%u,\"pending_used\":%u,\"pending_capacity\":%u,\"dropped_incoming_events\":%u,\"dropped_status_events\":%u,\"history_drops\":%u,\"web_polling\":\"%s\",\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s,\"queued_events\":%u,\"inflight_events\":%u,\"persisted_events\":%u,\"failed_events\":%u,\"waiting_retry\":%u,\"queue_persist_failed\":%s,\"mailbox_held\":%u}}",(unsigned)radio_version,(unsigned)mesh_max_message_bytes(strlen(name)),(unsigned)MESH_V3_MAX_NAME_BYTES,(unsigned)s_boot_id,HISTORY_CAPACITY,(unsigned)history_used,(unsigned)awaiting,(unsigned)pending_used,MESH_PENDING_CAPACITY,(unsigned)s_dropped_incoming,(unsigned)s_dropped_status,(unsigned)s_history_drops,((uint32_t)(esp_timer_get_time()/1000000)-s_last_poll_s<10)?"Connected":"Reconnecting",storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false",(unsigned)storage.queued_events,(unsigned)storage.inflight_events,(unsigned)storage.persisted_events,(unsigned)storage.failed_events,(unsigned)s_waiting_retry,s_queue_persist_failed?"true":"false",(unsigned)s_mailbox_held);if(n<0||(size_t)n>=sizeof(json)-u)return ESP_ERR_NO_MEM;
+        n=snprintf(json+u,sizeof(json)-u,",\"radio_version\":%u,\"max_message_bytes\":%u,\"max_name_bytes\":%u,\"boot_id\":%u,\"history_capacity\":%u,\"history_used\":%u,\"awaiting_confirmation\":%u,\"pending_used\":%u,\"pending_capacity\":%u,\"dropped_incoming_events\":%u,\"dropped_status_events\":%u,\"history_drops\":%u,\"web_polling\":\"%s\",\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s,\"queued_events\":%u,\"inflight_events\":%u,\"persisted_events\":%u,\"failed_events\":%u,\"waiting_retry\":%u,\"queue_persist_failed\":%s,\"mailbox_held\":%u,\"outbox_stale\":%u,\"outbox_stale_hours\":%u}}",(unsigned)radio_version,(unsigned)mesh_max_message_bytes(strlen(name)),(unsigned)MESH_V3_MAX_NAME_BYTES,(unsigned)s_boot_id,HISTORY_CAPACITY,(unsigned)history_used,(unsigned)awaiting,(unsigned)pending_used,MESH_PENDING_CAPACITY,(unsigned)s_dropped_incoming,(unsigned)s_dropped_status,(unsigned)s_history_drops,((uint32_t)(esp_timer_get_time()/1000000)-s_last_poll_s<10)?"Connected":"Reconnecting",storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false",(unsigned)storage.queued_events,(unsigned)storage.inflight_events,(unsigned)storage.persisted_events,(unsigned)storage.failed_events,(unsigned)s_waiting_retry,s_queue_persist_failed?"true":"false",(unsigned)s_mailbox_held,(unsigned)s_outbox_stale,(unsigned)s_outbox_stale_hours);if(n<0||(size_t)n>=sizeof(json)-u)return ESP_ERR_NO_MEM;
     }else n=snprintf(json,sizeof(json),"{\"setup_state\":\"%s\",\"project_name\":\"Project Meshroom\",\"ssid\":\"%s\",\"ap\":\"Running\",\"stations\":%u,\"radio\":\"Not started (setup required)\",\"suggested_node_id\":%u,\"boot_id\":%u,\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s}}",s_boot_state==MESH_BOOT_STORAGE_ERROR?"storage_error":"unconfigured",s_ssid,count,(unsigned)(esp_random()%9999U+1U),(unsigned)s_boot_id,storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false");
     if(n<0||(size_t)n>=sizeof(json))return ESP_ERR_NO_MEM;
     char reset_state[sizeof(s_factory_reset_state)];xSemaphoreTake(s_storage_lock,portMAX_DELAY);snprintf(reset_state,sizeof(reset_state),"%s",s_factory_reset_state);xSemaphoreGive(s_storage_lock);
@@ -770,6 +771,9 @@ static esp_err_t index_handler(httpd_req_t *r)
     httpd_resp_set_type(r,"text/html; charset=utf-8"); httpd_resp_set_hdr(r,"Content-Encoding","gzip");
     return httpd_resp_send(r,(const char *)web_app_gz,(ssize_t)web_app_gz_size);
 }
+/* Only ever picks a history slot: held mail lives in NVS with its own cap, so
+ * pressure here cannot evict a pending message, and holding one cannot evict a
+ * history row. */
 static int history_slot_locked(void)
 {
     int candidate=-1;for(size_t i=0;i<HISTORY_CAPACITY;++i)if(!s_history[i].used)return(int)i;
@@ -1015,6 +1019,11 @@ void mesh_web_set_queue_persist_failed(bool failed)
 void mesh_web_set_mailbox_held(unsigned count)
 {
     s_mailbox_held=count;
+}
+void mesh_web_set_outbox_stale(unsigned count,unsigned oldest_hours)
+{
+    s_outbox_stale=count;
+    s_outbox_stale_hours=oldest_hours;
 }
 void mesh_web_radio_config(const mesh_radio_settings_t *settings)
 {

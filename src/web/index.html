@@ -394,7 +394,9 @@
       $('#admin-users-panel').hidden = !auth.admin;
               $('#info-sessions').textContent = (auth.sessions || 0) + ' of ' + (auth.cap || 7);
         const waiting = state.waiting_retry || 0;
+        const stale = (state.storage && state.storage.outbox_stale) || 0;
         $('#info-waiting').textContent = (waiting ? waiting + ' waiting for their node' : 'empty') +
+          (stale ? ' \u00b7 ' + stale + ' failing for ' + (state.storage.outbox_stale_hours || 0) + ' h' : '') +
           ((state.storage && state.storage.queue_persist_failed) ? ' \u00b7 not saved to flash' : '');
         const held = (state.storage && state.storage.mailbox_held) || 0;
         $('#info-mailbox').textContent = held ? held + ' held for this node' : 'empty';

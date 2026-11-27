@@ -66,6 +66,7 @@ test_identity: test_identity.c ../../src/mesh_identity.c ../../src/mesh_identity
 
 test_outbox: test_outbox.c ../../src/mesh_outbox.c ../../src/mesh_outbox.h ../../src/mesh_protocol.h
 	$(CC) $(CFLAGS) -I../../src test_outbox.c ../../src/mesh_outbox.c -o $@
+	./$@
 
 test_mailbox: test_mailbox.c ../../src/mesh_mailbox.c ../../src/mesh_mailbox.h ../../src/mesh_protocol.h
 	$(CC) $(CFLAGS) -I../../src test_mailbox.c ../../src/mesh_mailbox.c -o $@
