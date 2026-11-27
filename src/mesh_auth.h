@@ -77,6 +77,9 @@ typedef enum {
 
 void mesh_auth_sha256(const uint8_t *data, size_t length, uint8_t out[32]);
 
+/* Find a user by name in the auth store. Returns NULL if not found. */
+mesh_auth_user_t *mesh_auth_find(mesh_auth_t *auth, const char *name);
+
 /* verifier = SHA256^n(salt || password). The password never leaves the client:
  * the browser computes this and posts only the result. */
 void mesh_auth_kdf(const uint8_t salt[MESH_AUTH_SALT], const char *password, uint8_t out[MESH_AUTH_VERIFIER]);

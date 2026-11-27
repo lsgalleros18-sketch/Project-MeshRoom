@@ -14,6 +14,8 @@ size_t mesh_web_max_message_bytes(void);
 void mesh_web_copy_name(char name[MESH_MAX_NAME_BYTES + 1]);
 void mesh_web_radio_state(const char *state, uint8_t version);
 void mesh_web_set_key_fingerprint(const char *fingerprint);
+/* Get the salt for an account by name (for DM key derivation). Returns NULL if not found. */
+const uint8_t *mesh_web_account_salt(const char *name);
 /* The settings the radio actually applied, so the UI reports them read-only. */
 void mesh_web_radio_config(const mesh_radio_settings_t *settings);
 /* Live neighbours, supplied by the radio task: it owns the table. */

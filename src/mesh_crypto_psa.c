@@ -133,14 +133,17 @@ bool mesh_crypto_ecdh(const uint8_t private_key[MESH_CRYPTO_ID_KEY_SIZE],
 }
 
 bool mesh_crypto_kdf(const uint8_t secret[MESH_CRYPTO_KEY_SIZE], const char *info,
-                     uint8_t out_key[MESH_CRYPTO_KEY_SIZE])
+                     uint8_t out_key[MESH_CRYPTO_KEY_SIZE],
+                     const uint8_t *salt, size_t salt_len)
 {
     if (!secret || !info || !out_key || !crypto_ready()) return false;
     psa_key_derivation_operation_t op = PSA_KEY_DERIVATION_OPERATION_INIT;
-    const uint8_t *salt = (const uint8_t *)MESH_IDENTITY_DOMAIN;
-    size_t salt_length = strlen(MESH_IDENTITY_DOMAIN);
+    /* Use the additional account salt if provided, otherwise fall back to the
+     * fixed identity-domain salt so old sealed DMs still open. */
+    const uint8_t *kdf_salt = (salt && salt_len > 0) ? salt : (const uint8_t *)MESH_IDENTITY_DOMAIN;
+    size_t kdf_salt_len = (salt && salt_len > 0) ? salt_len : strlen(MESH_IDENTITY_DOMAIN);
     psa_status_t status = psa_key_derivation_setup(&op, PSA_ALG_HKDF(PSA_ALG_SHA_256));
-    if (status == PSA_SUCCESS) status = psa_key_derivation_input_bytes(&op, PSA_KEY_DERIVATION_INPUT_SALT, salt, salt_length);
+    if (status == PSA_SUCCESS) status = psa_key_derivation_input_bytes(&op, PSA_KEY_DERIVATION_INPUT_SALT, kdf_salt, kdf_salt_len);
     if (status == PSA_SUCCESS) status = psa_key_derivation_input_bytes(&op, PSA_KEY_DERIVATION_INPUT_INFO, (const uint8_t *)info, strlen(info));
     if (status == PSA_SUCCESS) status = psa_key_derivation_input_bytes(&op, PSA_KEY_DERIVATION_INPUT_SECRET, secret, MESH_CRYPTO_KEY_SIZE);
     if (status == PSA_SUCCESS) status = psa_key_derivation_output_bytes(&op, out_key, MESH_CRYPTO_KEY_SIZE);

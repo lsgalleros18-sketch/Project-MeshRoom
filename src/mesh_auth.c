@@ -152,7 +152,7 @@ static bool name_ok(const char *name)
     return true;
 }
 
-static mesh_auth_user_t *mesh_auth_find(mesh_auth_t *auth, const char *name)
+mesh_auth_user_t *mesh_auth_find(mesh_auth_t *auth, const char *name)
 {
     if (!auth || !name) return NULL;
     for (unsigned i = 0; i < MESH_AUTH_MAX_USERS; ++i)

@@ -104,7 +104,8 @@ bool mesh_crypto_ecdh(const uint8_t private_key[MESH_CRYPTO_ID_KEY_SIZE],
 }
 
 bool mesh_crypto_kdf(const uint8_t secret[MESH_CRYPTO_KEY_SIZE], const char *info,
-                     uint8_t out_key[MESH_CRYPTO_KEY_SIZE])
+                     uint8_t out_key[MESH_CRYPTO_KEY_SIZE],
+                     const uint8_t *salt, size_t salt_len)
 {
     if (!secret || !info || !out_key) return false;
     identity_stream(mix(0xCBF29CE484222325ULL, secret, MESH_CRYPTO_KEY_SIZE),
@@ -112,6 +113,11 @@ bool mesh_crypto_kdf(const uint8_t secret[MESH_CRYPTO_KEY_SIZE], const char *inf
     size_t n = strlen(info);
     for (size_t i = 0; i < MESH_CRYPTO_KEY_SIZE; ++i)
         out_key[i] ^= (uint8_t)(info[i % (n ? n : 1)]);
+    /* Incorporate optional salt: XOR each byte with salt byte (cycling) */
+    if (salt && salt_len > 0) {
+        for (size_t i = 0; i < MESH_CRYPTO_KEY_SIZE; ++i)
+            out_key[i] ^= salt[i % salt_len];
+    }
     return true;
 }
 

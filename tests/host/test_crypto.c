@@ -108,9 +108,9 @@ int main(void)
     assert(mesh_crypto_ecdh(private_key, peer_pub, side_a));
     assert(mesh_crypto_ecdh(peer_priv, public_key, side_b));
     assert(!memcmp(side_a, side_b, sizeof side_a));
-    assert(mesh_crypto_kdf(side_a, "mr-dm", dm_key));
-    assert(mesh_crypto_kdf(side_b, "mr-dm", context_key) && !memcmp(dm_key, context_key, sizeof dm_key));
-    assert(mesh_crypto_kdf(side_a, "mr-other", context_key) && memcmp(dm_key, context_key, sizeof dm_key) != 0);
-    assert(!mesh_crypto_ecdh(NULL, peer_pub, side_a) && !mesh_crypto_kdf(NULL, "x", dm_key));
+    assert(mesh_crypto_kdf(side_a, "mr-dm", dm_key, NULL, 0));
+    assert(mesh_crypto_kdf(side_b, "mr-dm", context_key, NULL, 0) && !memcmp(dm_key, context_key, sizeof dm_key));
+    assert(mesh_crypto_kdf(side_a, "mr-other", context_key, NULL, 0) && memcmp(dm_key, context_key, sizeof dm_key) != 0);
+    assert(!mesh_crypto_ecdh(NULL, peer_pub, side_a) && !mesh_crypto_kdf(NULL, "x", dm_key, NULL, 0));
     return 0;
 }

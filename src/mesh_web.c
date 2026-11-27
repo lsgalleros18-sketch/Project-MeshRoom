@@ -355,6 +355,13 @@ void mesh_web_physical_presence(void)
 /* ---- accounts and sessions (MASTERLIST section 8) ---- */
 static mesh_auth_t s_auth;
 
+const uint8_t *mesh_web_account_salt(const char *name)
+{
+    if (!name) return NULL;
+    mesh_auth_user_t *user = mesh_auth_find(&s_auth, name);
+    return user ? user->salt : NULL;
+}
+
 static uint32_t auth_now_ms(void){return (uint32_t)(esp_timer_get_time()/1000);}
 static void auth_hex_encode(const uint8_t *in,size_t bytes,char *out)
 {

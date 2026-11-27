@@ -51,7 +51,8 @@ bool mesh_crypto_ecdh(const uint8_t private_key[MESH_CRYPTO_ID_KEY_SIZE],
                       const uint8_t peer_public[MESH_CRYPTO_PUBKEY_SIZE],
                       uint8_t secret[MESH_CRYPTO_KEY_SIZE]);
 bool mesh_crypto_kdf(const uint8_t secret[MESH_CRYPTO_KEY_SIZE], const char *info,
-                     uint8_t out_key[MESH_CRYPTO_KEY_SIZE]);
+                     uint8_t out_key[MESH_CRYPTO_KEY_SIZE],
+                     const uint8_t *salt, size_t salt_len);
 
 /* First 4 bytes of SHA-256(key) as 8 lowercase hex characters, so two nodes
  * can be compared without revealing the key. `out` needs 9 bytes. */
