@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -I../../../.pio/packages/framework-espidf/components/freertos/FreeRTOS-Kernel/include
 
 .PHONY: test clean
-test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route test_mailbox
+test: test_protocol test_manager test_dns test_storage test_archive test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route test_mailbox
 
 test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c
 	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
@@ -18,6 +18,10 @@ test_dns: test_dns.c ../../src/mesh_dns.c ../../src/mesh_dns.h
 
 test_storage: test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c
 	$(CC) $(CFLAGS) -I. -I../../src test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
+	./$@
+
+test_archive: test_archive.c ../../src/mesh_archive.c ../../src/mesh_archive.h ../../src/mesh_storage_format.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c
+	$(CC) $(CFLAGS) -I. -I../../src test_archive.c ../../src/mesh_archive.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
 	./$@
 
 test_sdtest: test_sdtest.c ../../src/mesh_sdtest_core.c

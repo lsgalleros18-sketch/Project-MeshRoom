@@ -1,4 +1,5 @@
 #include "mesh_storage.h"
+#include "mesh_archive.h"
 #include "mesh_sdtest_core.h"
 
 #include <dirent.h>
@@ -97,7 +98,10 @@ static struct {
     FILE *file;
     int phase;
 } s_test;
+static mesh_archive_t s_message_archive;
 static mesh_storage_message_t s_recovery[RECOVERY_MAX_RECORDS];
+/* One batch's worth of records, read back before its checksum is checked. */
+static char s_recovery_payload[MESH_ARCHIVE_PAYLOAD_MAX];
 static bool s_recovery_acked[RECOVERY_MAX_RECORDS];
 static size_t s_recovery_count;
 static uint32_t s_recovery_pending;
@@ -231,6 +235,28 @@ static bool same_stored_message(const mesh_storage_message_t *a,const mesh_stora
         !strcmp(a->source,b->source)&&!strcmp(a->destination,b->destination)&&!strcmp(a->direction,b->direction);
 }
 
+/* Keeps one parsed record, replacing an earlier copy of the same message so an
+ * overlapping re-read cannot double-count it. */
+static void recover_append(const mesh_storage_message_t *record, size_t *stored, uint32_t *skipped)
+{
+    size_t slot = *stored;
+    for (size_t i = 0; i < *stored; ++i) if (same_stored_message(&s_recovery[i], record)) { slot = i; break; }
+    if (slot == *stored) {
+        if (*stored == RECOVERY_MAX_RECORDS) { memmove(s_recovery, s_recovery + 1, (RECOVERY_MAX_RECORDS - 1) * sizeof(s_recovery[0])); --*stored; ++*skipped; }
+        slot = (*stored)++;
+    }
+    s_recovery[slot] = *record;
+}
+
+static void recover_line(const char *line, size_t length, size_t *stored, uint32_t *skipped)
+{
+    mesh_storage_message_t record;uint32_t record_boot,seq;uint64_t time_us;
+    if(!mesh_storage_parse(line,length,&record,&record_boot,&seq,&time_us)){++*skipped;return;}
+    record.record_boot_id=record_boot;
+    (void)seq;(void)time_us;
+    recover_append(&record,stored,skipped);
+}
+
 static void recover_messages(void)
 {
     uint32_t indexes[MESSAGE_SEGMENTS];unsigned count=0;
@@ -242,18 +268,31 @@ static void recover_messages(void)
         FILE *file=fopen(path,"rb");if(!file)continue;
         while(bytes<RECOVERY_MAX_BYTES&&fgets(line,sizeof(line),file)){
             size_t length=strlen(line);bytes+=length;
-            if(!length||line[length-1]!='\n'){
+            if(!length)continue;
+            if(line[length-1]!='\n'){
                 int c;while((c=fgetc(file))!=EOF&&c!='\n')++bytes;
                 ++skipped;continue;
             }
-            mesh_storage_message_t record;uint32_t record_boot,seq;uint64_t time_us;
-            if(!mesh_storage_parse(line,length,&record,&record_boot,&seq,&time_us)){++skipped;continue;}
-            record.record_boot_id=record_boot;
-            size_t slot=stored;
-            for(size_t i=0;i<stored;++i)if(same_stored_message(&s_recovery[i],&record)){slot=i;break;}
-            if(slot==stored){if(stored==RECOVERY_MAX_RECORDS){memmove(s_recovery,s_recovery+1,(RECOVERY_MAX_RECORDS-1)*sizeof(s_recovery[0]));--stored;++skipped;}slot=stored++;}
-            s_recovery[slot]=record;
-            (void)seq;(void)time_us;
+            mesh_archive_block_t block;
+            if(mesh_archive_read_header(line,length,&block)){
+                /* A batch is one write, so it is checked as a whole: a torn one
+                 * is reported once instead of as a run of bad records. */
+                if(block.payload_length>sizeof(s_recovery_payload)){++skipped;break;}
+                size_t got=fread(s_recovery_payload,1,block.payload_length,file);bytes+=got;
+                if(got!=block.payload_length||!mesh_archive_verify(&block,s_recovery_payload,got)){
+                    ++skipped;
+                    if(got!=block.payload_length)break;   /* truncated: nothing follows */
+                    continue;
+                }
+                for(size_t at=0;at<got;){
+                    char *nl=memchr(s_recovery_payload+at,'\n',got-at);
+                    size_t take=nl?(size_t)(nl-(s_recovery_payload+at))+1:got-at;
+                    if(take>1)recover_line(s_recovery_payload+at,take,&stored,&skipped);
+                    at+=take;
+                }
+                continue;
+            }
+            recover_line(line,length,&stored,&skipped);
         }
         fclose(file);
     }
@@ -379,6 +418,26 @@ static bool durable_write(FILE **file, const char *dir, const char *prefix, uint
     return true;
 }
 
+/* One batch behind the archive's back: the io hook is the only thing that
+ * touches the file, so batching never has to know about segments or free space. */
+static long archive_write(void *ctx, const void *data, size_t length)
+{
+    (void)ctx;
+    if (!durable_write(&s_message_file, MESSAGE_DIR, "msg", &s_message_segment, MESSAGE_SEGMENTS,
+                       (const char *)data, length)) return -1;
+    return (long)length;
+}
+
+/* Writes the buffered records and counts them only once they are on the card. */
+static bool flush_archive(void)
+{
+    unsigned records = mesh_archive_records(&s_message_archive);
+    if (!records || s_writes_disabled) return true;   /* nothing to do, or the card is gone */
+    if (!mesh_archive_flush(&s_message_archive)) { mark_failure(); return false; }
+    portENTER_CRITICAL(&s_status_mux); s_status.persisted_events += records; portEXIT_CRITICAL(&s_status_mux);
+    return true;
+}
+
 static bool flush_files(void)
 {
     bool ok=s_card&&!s_writes_disabled;
@@ -410,10 +469,10 @@ static void persist_message(const mesh_storage_message_t *message)
 {
     char record[MESH_STORAGE_RECORD_MAX]; size_t length = 0; uint32_t seq = ++s_sequence;
     if (!mesh_storage_serialize(message, s_boot_id, seq, (uint64_t)esp_timer_get_time(), record, sizeof(record), &length) ||
-        !durable_write(&s_message_file, MESSAGE_DIR, "msg", &s_message_segment, MESSAGE_SEGMENTS, record, length)) {
+        !mesh_archive_add(&s_message_archive, record, length)) {
         mark_failure(); return;
     }
-    portENTER_CRITICAL(&s_status_mux); ++s_status.persisted_events; portEXIT_CRITICAL(&s_status_mux);
+    /* Counted by flush_archive() when the batch actually reaches the card. */
 }
 
 static void persist_diag(const mesh_storage_diag_t *diag)
@@ -852,7 +911,7 @@ static ev_action_t storage_handle_event(storage_event_t *event, bool mounted)
     if (event->type == EVENT_FLUSH && event->waiter) {
         TaskHandle_t waiter = event->waiter;
         while (xQueueReceive(s_diagnostics, event, 0) == pdTRUE) persist_diag(&event->diag);
-        s_last_flush_ok = flush_files();
+        s_last_flush_ok = flush_archive() && flush_files();
         xTaskNotifyGive(waiter);
         return EV_CONTINUE;
     }
@@ -860,7 +919,7 @@ static ev_action_t storage_handle_event(storage_event_t *event, bool mounted)
         TaskHandle_t waiter = event->waiter;
         uint32_t drops = event->gap_drop_snapshot, errors = event->error_snapshot;
         while (xQueueReceive(s_diagnostics, event, 0) == pdTRUE) persist_diag(&event->diag);
-        s_last_flush_ok = flush_files();
+        s_last_flush_ok = flush_archive() && flush_files();
         if (s_last_flush_ok) s_last_flush_ok = clear_gap_marker(drops, errors);
         xTaskNotifyGive(waiter);
         return EV_CONTINUE;
@@ -895,10 +954,14 @@ static void storage_task(void *arg)
             if (action == EV_BREAK) { reset_waiter = event.waiter; goto done; }
         }
         if (mounted && xQueueReceive(s_diagnostics, &event, 0) == pdTRUE) persist_diag(&event.diag);
+        /* The queue just drained, so the burst is over: write what it left
+         * buffered instead of waiting for a fourth record that may never come. */
+        if (mounted) flush_archive();
         if(mounted)persist_gap_marker();
         storage_test_slice();
     }
 done:
+    if (!s_writes_disabled) flush_archive();   /* do not re-degrade a card a reset cleaned */
     if (s_message_file) { fflush(s_message_file); fsync(fileno(s_message_file)); fclose(s_message_file); s_message_file=NULL; }
     if (s_diag_file) { fflush(s_diag_file); fsync(fileno(s_diag_file)); fclose(s_diag_file); s_diag_file=NULL; }
     esp_err_t stop_err=ESP_OK;
@@ -913,6 +976,8 @@ esp_err_t mesh_storage_init(uint32_t boot_id)
 {
     if (s_initialized) return ESP_ERR_INVALID_STATE;
     s_boot_id=boot_id; memset(&s_status,0,sizeof(s_status)); snprintf(s_status.state,sizeof(s_status.state),"starting");
+    static const mesh_archive_io_t archive_io = {.write = archive_write, .ctx = NULL};
+    mesh_archive_init(&s_message_archive, &archive_io);
     s_messages=xQueueCreate(MESSAGE_QUEUE_DEPTH,sizeof(storage_event_t));
     s_diagnostics=xQueueCreate(DIAG_QUEUE_DEPTH,sizeof(storage_event_t));
     s_recovered=xQueueCreate(RECOVERY_QUEUE_DEPTH,sizeof(mesh_storage_message_t));
