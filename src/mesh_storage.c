@@ -292,7 +292,13 @@ static void recover_messages(void)
                 }
                 continue;
             }
-            recover_line(line,length,&stored,&skipped);
+            /* If the line starts with @BLK the batch header was torn; count as one
+     * skipped so the drawer can distinguish a lost batch from a bad line. */
+    if(strncmp(line, "@BLK ", 5) == 0){
+        ++skipped;
+    } else {
+        recover_line(line,length,&stored,&skipped);
+    }
         }
         fclose(file);
     }
