@@ -1,4 +1,5 @@
 #include "mesh_protocol.h"
+#include "mesh_route.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -206,7 +207,7 @@ static bool v3_node_valid(uint16_t node) { return node >= 1 && node <= 9999; }
 static bool v3_type_valid(uint8_t type)
 {
     return type == MESH_TYPE_DATA || type == MESH_TYPE_ACK || type == MESH_TYPE_HELLO ||
-           type == MESH_TYPE_IDENTITY;
+           type == MESH_TYPE_IDENTITY || type == MESH_TYPE_ROUTE;
 }
 
 /* C.1 freezes DATA and ACK payloads; the HELLO payload is defined and
@@ -221,6 +222,11 @@ static bool v3_payload_valid(uint8_t type, const uint8_t *payload, uint8_t lengt
     if (type == MESH_TYPE_ACK) return length == MESH_V3_ACK_PAYLOAD_SIZE;
     if (type == MESH_TYPE_IDENTITY)
         return mesh_v3_identity_decode(payload, length, &(mesh_identity_view_t){0});
+    if (type == MESH_TYPE_ROUTE) {
+        mesh_route_record_t rec;
+        const uint8_t *sig;
+        return mesh_route_decode(payload, length, &rec, &sig);
+    }
     return true;
 }
 

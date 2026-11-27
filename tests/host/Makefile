@@ -2,22 +2,22 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -I../../../.pio/packages/framework-espidf/components/freertos/FreeRTOS-Kernel/include
 
 .PHONY: test clean
-test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold
+test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route
 
-test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h
-	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c -o $@
+test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c
+	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
 	./$@
 
-test_manager: test_manager.c ../../src/mesh_protocol.c ../../src/mesh_manager.c
-	$(CC) $(CFLAGS) -I../../src test_manager.c ../../src/mesh_protocol.c ../../src/mesh_manager.c -o $@
+test_manager: test_manager.c ../../src/mesh_protocol.c ../../src/mesh_manager.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c
+	$(CC) $(CFLAGS) -I../../src test_manager.c ../../src/mesh_protocol.c ../../src/mesh_manager.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
 	./$@
 
 test_dns: test_dns.c ../../src/mesh_dns.c ../../src/mesh_dns.h
 	$(CC) $(CFLAGS) -I../../src test_dns.c ../../src/mesh_dns.c -o $@
 	./$@
 
-test_storage: test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c
-	$(CC) $(CFLAGS) -I. -I../../src test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c -o $@
+test_storage: test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c
+	$(CC) $(CFLAGS) -I. -I../../src test_storage.c ../../src/mesh_storage_format.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
 	./$@
 
 test_sdtest: test_sdtest.c ../../src/mesh_sdtest_core.c
@@ -32,8 +32,8 @@ test_radio: test_radio.c ../../src/mesh_radio.c ../../src/mesh_radio.h
 	$(CC) $(CFLAGS) -I. -I../../src test_radio.c ../../src/mesh_radio.c -o $@
 	./$@
 
-test_crypto: test_crypto.c ../../src/mesh_crypto.c ../../src/mesh_crypto.h mesh_crypto_double.c ../../src/mesh_protocol.c
-	$(CC) $(CFLAGS) -I../../src test_crypto.c ../../src/mesh_crypto.c ../../src/mesh_protocol.c mesh_crypto_double.c -o $@
+test_crypto: test_crypto.c ../../src/mesh_crypto.c ../../src/mesh_crypto.h mesh_crypto_double.c ../../src/mesh_protocol.c ../../src/mesh_route.c
+	$(CC) $(CFLAGS) -I../../src test_crypto.c ../../src/mesh_crypto.c ../../src/mesh_protocol.c ../../src/mesh_route.c mesh_crypto_double.c -o $@
 	./$@
 
 test_relay: test_relay.c ../../src/mesh_relay.c ../../src/mesh_relay.h ../../src/mesh_protocol.h
@@ -48,8 +48,8 @@ test_ratelimit: test_ratelimit.c ../../src/mesh_ratelimit.c ../../src/mesh_ratel
 	$(CC) $(CFLAGS) -I../../src test_ratelimit.c ../../src/mesh_ratelimit.c -o $@
 	./$@
 
-test_mesh: test_mesh.c mock_radio.c mock_radio.h ../../src/mesh_node.c ../../src/mesh_neighbour.c ../../src/mesh_relay.c ../../src/mesh_filter.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c
-	$(CC) $(CFLAGS) -I. -I../../src test_mesh.c mock_radio.c ../../src/mesh_node.c ../../src/mesh_neighbour.c ../../src/mesh_relay.c ../../src/mesh_filter.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
+test_mesh: test_mesh.c mock_radio.c mock_radio.h ../../src/mesh_node.c ../../src/mesh_neighbour.c ../../src/mesh_relay.c ../../src/mesh_filter.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c ../../src/mesh_route.c mesh_crypto_double.c
+	$(CC) $(CFLAGS) -I. -I../../src test_mesh.c mock_radio.c ../../src/mesh_node.c ../../src/mesh_neighbour.c ../../src/mesh_relay.c ../../src/mesh_filter.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c ../../src/mesh_route.c mesh_crypto_double.c -o $@
 	./$@
 
 test_neighbour: test_neighbour.c ../../src/mesh_neighbour.c ../../src/mesh_neighbour.h
@@ -72,5 +72,9 @@ test_hold: test_hold.c ../../src/mesh_hold.c ../../src/mesh_hold.h ../../src/mes
 	$(CC) $(CFLAGS) -I../../src test_hold.c ../../src/mesh_hold.c -o $@
 	./$@
 
+test_route: test_route.c ../../src/mesh_route.c ../../src/mesh_route.h ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c
+	$(CC) $(CFLAGS) -I../../src test_route.c ../../src/mesh_route.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
+	./$@
+
 clean:
-	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold
+	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route

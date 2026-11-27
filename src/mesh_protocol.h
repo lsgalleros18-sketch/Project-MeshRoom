@@ -94,6 +94,7 @@ mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t length,
 /* Announces which local accounts live on the sending node, so a peer can address
  * user@node. Carries no key material: see the D2 decision in MASTERLIST.md. */
 #define MESH_TYPE_IDENTITY 0x04
+#define MESH_TYPE_ROUTE 0x05
 #define MESH_V3_HEADER_SIZE 32
 #define MESH_V3_TAG_SIZE 16
 #define MESH_V3_MAX_PAYLOAD 207
