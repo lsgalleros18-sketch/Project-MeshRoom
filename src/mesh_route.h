@@ -23,6 +23,7 @@
 #define MESH_ROUTE_MAX_NODES MESH_ROUTE_TABLE_SIZE
 #define MESH_ROUTE_COST_INF 255u
 #define MESH_ROUTE_HYSTERESIS 2u
+#define MESH_ROUTE_RECORD_TTL_MS 300000u
 
 #define MESH_ROUTE_FLAG_TWO_WAY 0x01u
 
@@ -45,6 +46,7 @@ typedef struct {
     uint16_t origin;
     uint32_t seq;
     uint32_t issued;
+    uint32_t received; /* local time when this record was observed */
     uint8_t num_links;
     mesh_route_link_t links[MESH_ROUTE_MAX_LINKS];
 } mesh_route_entry_t;
@@ -77,8 +79,13 @@ bool mesh_route_verify(const mesh_route_record_t *record, const uint8_t *signatu
 void mesh_route_table_init(mesh_route_table_t *table);
 
 /* Accept a record only if it is newer than the one stored for its origin.
- * Returns true when it replaced or added an entry. */
-bool mesh_route_table_observe(mesh_route_table_t *table, const mesh_route_record_t *record);
+ * `now_ms` is the local time of receipt, stored for expiry. Returns true when
+ * it replaced or added an entry. */
+bool mesh_route_table_observe(mesh_route_table_t *table, const mesh_route_record_t *record,
+                             uint32_t now_ms);
+
+/* Drop entries older than ttl_ms. Invalidates the cache for removed entries. */
+void mesh_route_table_expire(mesh_route_table_t *table, uint32_t now_ms, uint32_t ttl_ms);
 
 bool mesh_route_table_remove(mesh_route_table_t *table, uint16_t origin);
 
@@ -101,5 +108,12 @@ uint16_t mesh_route_table_next_hop(mesh_route_table_t *table, uint16_t source,
 bool mesh_route_hysteresis_switch(uint16_t current_next_hop, uint8_t current_cost,
                                   uint16_t candidate_next_hop, uint8_t candidate_cost,
                                   uint8_t threshold);
+
+/* Should this node relay a received DATA frame? Broadcasts and unknown routes
+ * fall back to flooding (true when the relay conditions hold); otherwise the
+ * frame is relayed only if self is the computed next hop from the transmitter
+ * toward the destination. */
+bool mesh_route_should_relay(mesh_route_table_t *table, uint16_t self,
+                             const mesh_v3_frame_t *frame);
 
 #endif

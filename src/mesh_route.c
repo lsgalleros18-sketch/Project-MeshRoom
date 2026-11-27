@@ -122,7 +122,8 @@ void mesh_route_table_init(mesh_route_table_t *table)
     memset(table, 0, sizeof *table);
 }
 
-bool mesh_route_table_observe(mesh_route_table_t *table, const mesh_route_record_t *record)
+bool mesh_route_table_observe(mesh_route_table_t *table, const mesh_route_record_t *record,
+                             uint32_t now_ms)
 {
     if (!table || !record || record->origin == 0) return false;
     if (!check_links(record->links, record->num_links)) return false;
@@ -152,8 +153,11 @@ bool mesh_route_table_observe(mesh_route_table_t *table, const mesh_route_record
     slot->origin = record->origin;
     slot->seq = record->seq;
     slot->issued = record->issued;
+    slot->received = now_ms;
     slot->num_links = record->num_links;
     memcpy(slot->links, record->links, sizeof slot->links);
+    /* The map changed: drop all cached decisions so Dijkstra runs again. */
+    memset(table->cache, 0, sizeof table->cache);
     return true;
 }
 
@@ -163,10 +167,27 @@ bool mesh_route_table_remove(mesh_route_table_t *table, uint16_t origin)
     for (size_t i = 0; i < MESH_ROUTE_TABLE_SIZE; ++i) {
         if (table->entries[i].used && table->entries[i].origin == origin) {
             memset(&table->entries[i], 0, sizeof table->entries[i]);
+            /* The map changed: drop all cached decisions so nothing reuses a
+             * route that may have depended on the removed node. */
+            memset(table->cache, 0, sizeof table->cache);
             return true;
         }
     }
     return false;
+}
+
+void mesh_route_table_expire(mesh_route_table_t *table, uint32_t now_ms, uint32_t ttl_ms)
+{
+    if (!table) return;
+    bool removed = false;
+    for (size_t i = 0; i < MESH_ROUTE_TABLE_SIZE; ++i) {
+        if (table->entries[i].used &&
+            (uint32_t)(now_ms - table->entries[i].received) > ttl_ms) {
+            memset(&table->entries[i], 0, sizeof table->entries[i]);
+            removed = true;
+        }
+    }
+    if (removed) memset(table->cache, 0, sizeof table->cache);
 }
 
 bool mesh_route_table_dijkstra(const mesh_route_table_t *table, uint16_t source,
@@ -295,6 +316,24 @@ uint16_t mesh_route_table_next_hop(mesh_route_table_t *table, uint16_t source,
     table->cache[cache_slot].next_hop = chosen;
     table->cache[cache_slot].cost = chosen_cost;
     return chosen;
+}
+
+bool mesh_route_should_relay(mesh_route_table_t *table, uint16_t self,
+                             const mesh_v3_frame_t *frame)
+{
+    if (!frame || self == 0) return false;
+    /* Basic relay conditions: not for us, not from us, hop left. */
+    if (frame->destination_node == self) return false;
+    if (frame->origin_node == self) return false;
+    if (frame->remaining_hops <= 1) return false;
+    /* Broadcasts always flood. */
+    if (frame->destination_node == 0) return true;
+    /* No table or no route: flood fallback. */
+    if (!table) return true;
+    uint16_t nh = mesh_route_table_next_hop(table, frame->tx_node, frame->destination_node,
+                                            MESH_ROUTE_HYSTERESIS);
+    if (nh == 0) return true; /* no route known: flood */
+    return nh == self;
 }
 
 bool mesh_route_hysteresis_switch(uint16_t current_next_hop, uint8_t current_cost,
