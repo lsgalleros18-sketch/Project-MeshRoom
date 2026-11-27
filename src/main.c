@@ -362,10 +362,6 @@ static dm_open_result_t open_sealed_dm(uint16_t origin_node, const uint8_t *payl
     size_t sealed_length = 0;
     uint8_t aad[MESH_DM_SEALED_AAD_SIZE + 2];
     mesh_crypto_key_t key = { 0 };
-    const uint8_t *account_salt = NULL;
-    if (to_account && *to_account) {
-        account_salt = mesh_web_account_salt(to_account);
-    }
     if (!mesh_v3_sealed_dm_decode(payload, payload_length, &nonce, &sealed, &sealed_length))
         return DM_NOT_SEALED;
     if (!dm_key(origin_node, to_account, &key) || sealed_length > capacity) return DM_UNOPENABLE;

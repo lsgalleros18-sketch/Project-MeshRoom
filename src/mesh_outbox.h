@@ -31,7 +31,7 @@
 #define MESH_OUTBOX_STALE_MS (24u * 60u * 60u * 1000u)
 /* How much accrued age to lose in a power cut: the radio loop folds the run into
  * the entries this often so a reboot keeps the age. */
-#define MESH_OUTBOX_AGE_SAVE_MS (10u * 60u * 1000u)
+#define MESH_OUTBOX_AGE_SAVE_MS (60u * 60u * 1000u)
 
 typedef struct {
     bool used;
