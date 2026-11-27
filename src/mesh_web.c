@@ -168,7 +168,7 @@ static bool appendf(char *out,size_t cap,size_t *used,const char *fmt,...)
     *used+=(size_t)n;return true;
 }
 static void restart_task(void *unused) { (void)unused; vTaskDelay(pdMS_TO_TICKS(500)); esp_restart(); }
-static const char *status_text(outbound_state_t s){switch(s){case STATUS_QUEUED:return "Sending";case STATUS_AWAITING:return "Sent, awaiting confirmation";case STATUS_SENT:return "Sent";case STATUS_DELIVERED:return "Delivered";default:return "Failed";}}
+static const char *status_text(outbound_state_t s){switch(s){case STATUS_QUEUED:return "Sending";case STATUS_AWAITING:return "Sent, awaiting confirmation";case STATUS_SENT:return "Sent";case STATUS_DELIVERED:return "Delivered";default:return "Unconfirmed (will retry)";}}
 static uint32_t next_sequence_locked(void){if(++s_sequence==0)++s_sequence;return s_sequence;}
 static void reconcile_statuses_locked(void)
 {
