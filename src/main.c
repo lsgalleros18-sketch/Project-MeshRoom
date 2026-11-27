@@ -471,7 +471,9 @@ static void outbox_load(void)
     if (s_waiting_retry) printf("[OUTBOX] %u message(s) waiting for their node\n", s_waiting_retry);
 }
 
-/* Resends a queued payload verbatim, so a sealed DM stays sealed. */
+/* Resends a queued payload verbatim, so a sealed DM stays sealed.
+ * Acquires s_manager_mutex internally: callers must not hold it (handle_received_frame
+ * does not; it runs in the radio loop with no manager lock). */
 static bool transmit_stored(const char *destination, const uint8_t *payload, size_t payload_length)
 {
     xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
@@ -796,7 +798,9 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
                                      (uint32_t)(esp_timer_get_time() / 1000));
         xSemaphoreGive(s_neighbour_mutex);
 
-        /* A node that just spoke is reachable: hand it one queued message. */
+        /* A node that just spoke is reachable: hand it one queued message.
+         * transmit_stored() takes s_manager_mutex itself, and outbox_save() runs
+         * after it returns, so neither is held under s_neighbour_mutex. */
         uint8_t queued[MESH_V3_MAX_PAYLOAD];
         size_t queued_length = 0;
         if (mesh_outbox_pop(&s_outbox, frame.origin_node, queued, sizeof queued, &queued_length)) {
@@ -1238,6 +1242,7 @@ static void mesh_expire_pending(void)
     size_t count;
     uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000);
 
+    bool outbox_changed = false;
     xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
     count = mesh_manager_expire(&s_message_manager, now_ms, expired, MESH_PENDING_CAPACITY);
 
@@ -1247,7 +1252,7 @@ static void mesh_expire_pending(void)
                 mesh_outbox_add(&s_outbox, node_number(expired[i].destination), expired[i].payload,
                                 expired[i].payload_length)) {
                 s_waiting_retry = mesh_outbox_count(&s_outbox);
-                outbox_save();
+                outbox_changed = true;   /* NVS write deferred: no I/O under this mutex */
             } else {
                 printf("[OUTBOX] Queue full; message ID %u to %s dropped\n",
                        (unsigned)expired[i].message_id, expired[i].destination);
@@ -1309,7 +1314,8 @@ static void mesh_expire_pending(void)
 
     xSemaphoreGive(s_manager_mutex);
 
-    /* Reported after the manager mutex: the web layer takes its own locks. */
+    /* NVS and web I/O happen after the manager mutex is released. */
+    if (outbox_changed) outbox_save();
     mesh_web_set_waiting_retry(s_waiting_retry);
     for (size_t i = 0; i < failed_count; ++i) mesh_web_tx_result(failed_handles[i], false, false);
 }
