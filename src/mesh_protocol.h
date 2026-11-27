@@ -43,7 +43,25 @@ typedef struct {
     uint8_t payload[MESH_MAX_PAYLOAD];
 } mesh_packet_t;
 
-typedef struct { const char *name; size_t name_length; const char *text; size_t text_length; } mesh_data_view_t;
+/* `to` names the account on the destination node that a message is for, or is
+ * NULL/empty when the message is addressed to the node as a whole. */
+typedef struct { const char *name; size_t name_length; const char *text; size_t text_length;
+                 const char *to; size_t to_length; } mesh_data_view_t;
+/* An identity record: algorithm byte, then node + issued + public key +
+ * signature. Only the signed form exists; an unsigned claim could never be
+ * pinned to a node, so it would not be addressable. */
+#define MESH_IDENTITY_ALG_ECDSA_P256 1
+#define MESH_IDENTITY_PUBKEY_SIZE 64
+#define MESH_IDENTITY_SIGNATURE_SIZE 64
+#define MESH_IDENTITY_DOMAIN "MeshRoom-id-1"
+typedef struct {
+    const char *user;
+    size_t user_length;
+    uint16_t node;
+    uint32_t issued;
+    const uint8_t *pubkey;
+    const uint8_t *signature;
+} mesh_identity_view_t;
 
 typedef enum {
     MESH_PARSE_OK, MESH_PARSE_LENGTH, MESH_PARSE_VERSION,
@@ -73,11 +91,25 @@ mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t length,
  * migrates, v2 above is still what main.c transmits. */
 #define MESH_V3_VERSION 3
 #define MESH_TYPE_HELLO 0x03
+/* Announces which local accounts live on the sending node, so a peer can address
+ * user@node. Carries no key material: see the D2 decision in MASTERLIST.md. */
+#define MESH_TYPE_IDENTITY 0x04
 #define MESH_V3_HEADER_SIZE 32
 #define MESH_V3_TAG_SIZE 16
 #define MESH_V3_MAX_PAYLOAD 207
 #define MESH_V3_MAX_FRAME (MESH_V3_HEADER_SIZE + MESH_V3_MAX_PAYLOAD + MESH_V3_TAG_SIZE)
 #define MESH_V3_MAX_NAME_BYTES 20
+/* Account names are bounded by the accounts code (24 bytes), not by the node
+ * name limit, so the recipient field gets its own bound. */
+#define MESH_V3_MAX_TO_BYTES 23
+/* A sealed DM replaces the readable payload with [marker][nonce][cipher+tag];
+ * the name, text and account only exist inside the ciphertext. 0xF0 cannot be a
+ * name length, so a node without sealed DMs drops it instead of misreading it. */
+#define MESH_DM_SEALED 0xF0
+#define MESH_DM_SEALED_AAD "mr-dm"
+#define MESH_DM_SEALED_AAD_SIZE 5
+#define MESH_DM_SEALED_HEADER (1 + MESH_V3_NONCE_SIZE)
+#define MESH_DM_SEALED_MIN (MESH_DM_SEALED_HEADER + MESH_V3_TAG_SIZE + 4)
 #define MESH_V3_MAX_TEXT_BYTES 120
 #define MESH_V3_MAX_HOP_LIMIT 4
 #define MESH_V3_ACK_PAYLOAD_SIZE 10
@@ -127,6 +159,29 @@ typedef enum {
 
 bool mesh_v3_payload_encode(const char *name, const char *text, uint8_t *out,
                             size_t capacity, size_t *out_length);
+/* Same, with the optional recipient account appended as <to_len><to>. */
+bool mesh_v3_payload_encode_to(const char *name, const char *text, const char *to,
+                               uint8_t *out, size_t capacity, size_t *out_length);
+bool mesh_v3_identity_decode(const uint8_t *payload, size_t length,
+                             mesh_identity_view_t *out);
+bool mesh_v3_sealed_dm_encode(const uint8_t nonce[MESH_V3_NONCE_SIZE],
+                              const uint8_t *sealed, size_t sealed_length,
+                              uint8_t *out, size_t capacity, size_t *out_length);
+bool mesh_v3_sealed_dm_decode(const uint8_t *payload, size_t length,
+                              const uint8_t **nonce, const uint8_t **sealed,
+                              size_t *sealed_length);
+bool mesh_v3_identity_encode_signed(uint16_t node, const char *user, uint32_t issued,
+                                    const uint8_t pubkey[MESH_IDENTITY_PUBKEY_SIZE],
+                                    const uint8_t signature[MESH_IDENTITY_SIGNATURE_SIZE],
+                                    uint8_t *out, size_t capacity, size_t *out_length);
+/* The bytes a signed record signs, so sender and verifier cannot drift. */
+bool mesh_identity_signed_bytes(uint16_t node, const char *user, size_t user_length,
+                                uint32_t issued, uint8_t *out, size_t capacity,
+                                size_t *out_length);
+/* Splits "user@1234" into the node and the account; "*" and "1234" give an
+ * empty user. False on anything malformed. */
+bool mesh_recipient_split(const char *address, char node[MESH_NODE_ID_LEN + 1],
+                          char user[MESH_V3_MAX_TO_BYTES + 1]);
 bool mesh_v3_payload_decode(const uint8_t *payload, size_t length,
                             mesh_data_view_t *out);
 /* Longest text that fits beside a name of this length, capped by C.1. */

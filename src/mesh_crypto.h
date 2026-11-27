@@ -27,6 +27,32 @@ bool mesh_crypto_aead_open(const mesh_crypto_key_t *key,
                            const uint8_t *ciphertext_and_tag, size_t length,
                            uint8_t *out_plaintext);
 
+#define MESH_CRYPTO_ID_KEY_SIZE 32
+#define MESH_CRYPTO_PUBKEY_SIZE 64
+#define MESH_CRYPTO_SIG_SIZE 64
+
+/* Per-node identity signature: ECDSA P-256 / SHA-256, raw r||s. The public key
+ * is the uncompressed point without its 0x04 prefix. Host tests link the
+ * stand-in in tests/host/mesh_crypto_double.c, which is not cryptography. */
+bool mesh_crypto_identity_public(const uint8_t private_key[MESH_CRYPTO_ID_KEY_SIZE],
+                                 uint8_t public_key[MESH_CRYPTO_PUBKEY_SIZE]);
+bool mesh_crypto_identity_sign(const uint8_t private_key[MESH_CRYPTO_ID_KEY_SIZE],
+                               const uint8_t *message, size_t length,
+                               uint8_t signature[MESH_CRYPTO_SIG_SIZE]);
+bool mesh_crypto_identity_verify(const uint8_t public_key[MESH_CRYPTO_PUBKEY_SIZE],
+                                 const uint8_t *message, size_t length,
+                                 const uint8_t signature[MESH_CRYPTO_SIG_SIZE]);
+
+/* Static-static ECDH on the identity keys, then HKDF-SHA256 to a 32-byte AEAD
+ * key. shortcut: no forward secrecy, a compromised identity key opens recorded
+ * traffic; upgrade to ephemeral keys when the payload budget allows 64 more
+ * bytes. */
+bool mesh_crypto_ecdh(const uint8_t private_key[MESH_CRYPTO_ID_KEY_SIZE],
+                      const uint8_t peer_public[MESH_CRYPTO_PUBKEY_SIZE],
+                      uint8_t secret[MESH_CRYPTO_KEY_SIZE]);
+bool mesh_crypto_kdf(const uint8_t secret[MESH_CRYPTO_KEY_SIZE], const char *info,
+                     uint8_t out_key[MESH_CRYPTO_KEY_SIZE]);
+
 /* First 4 bytes of SHA-256(key) as 8 lowercase hex characters, so two nodes
  * can be compared without revealing the key. `out` needs 9 bytes. */
 bool mesh_crypto_key_fingerprint(const mesh_crypto_key_t *key, char out[9]);

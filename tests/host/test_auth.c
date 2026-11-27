@@ -200,6 +200,41 @@ int main(void)
     assert(login(&mgmt, "admin", 1, 1, 402, 22, &pos) == MESH_AUTH_BAD);
     assert(!mesh_auth_set_verifier(&mgmt, "ghost", nsalt, nverifier));
 
+    /* The cap is configurable at runtime, clamped 4-8, and lowering it closes
+     * the sessions that sat in slots which no longer exist. */
+    mesh_auth_t caps;
+    mesh_auth_init(&caps, 8);
+    add(&caps, "admin", 1, true);
+    for (uint8_t i = 0; i < 8; ++i) assert(login(&caps, "admin", 1, 1, 100, i, &pos) == MESH_AUTH_OK);
+    assert(mesh_auth_sessions_in_use(&caps) == 8);
+    assert(mesh_auth_set_cap(&caps, 2) == 4);
+    assert(mesh_auth_sessions_in_use(&caps) == 4);
+    assert(mesh_auth_set_cap(&caps, 99) == 8);
+    assert(mesh_auth_sessions_in_use(&caps) == 4);
+
+    /* Disable and roles: a disabled account cannot log in, a role change ends
+     * sessions, and the last enabled admin can be neither disabled nor demoted. */
+    mesh_auth_t roles;
+    mesh_auth_init(&roles, 7);
+    add(&roles, "admin", 1, true);
+    add(&roles, "bob", 2, false);
+    assert(mesh_auth_set_display(&roles, "bob", "Bob the Builder"));
+    assert(strcmp(mesh_auth_user(&roles, "bob")->display, "Bob the Builder") == 0);
+    assert(!mesh_auth_set_enabled(&roles, "admin", false));
+    assert(!mesh_auth_set_admin(&roles, "admin", false));
+    assert(mesh_auth_set_enabled(&roles, "bob", false));
+    assert(login(&roles, "bob", 2, 2, 500, 3, &pos) == MESH_AUTH_BAD);
+    assert(mesh_auth_set_enabled(&roles, "bob", true));
+    assert(login(&roles, "bob", 2, 2, 501, 4, &pos) == MESH_AUTH_OK);
+    assert(mesh_auth_set_admin(&roles, "bob", true));
+    assert(mesh_auth_sessions_in_use(&roles) == 0);
+    assert(mesh_auth_set_enabled(&roles, "admin", false));
+    assert(mesh_auth_provisioned(&roles));
+    assert(!mesh_auth_set_admin(&roles, "bob", false));
+    assert(!mesh_auth_set_enabled(&roles, "bob", false));
+    assert(mesh_auth_set_display(&roles, "bob", ""));
+    assert(mesh_auth_user(&roles, "bob")->display[0] == 0);
+
     /* Cap is clamped to the supported range. */
     mesh_auth_t clamp;
     mesh_auth_init(&clamp, 2);

@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -I../../../.pio/packages/framework-espidf/components/freertos/FreeRTOS-Kernel/include
 
 .PHONY: test clean
-test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime
+test: test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold
 
 test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h
 	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c -o $@
@@ -60,5 +60,17 @@ test_airtime: test_airtime.c ../../src/mesh_airtime.c ../../src/mesh_airtime.h
 	$(CC) $(CFLAGS) -I../../src test_airtime.c ../../src/mesh_airtime.c -o $@
 	./$@
 
+test_identity: test_identity.c ../../src/mesh_identity.c ../../src/mesh_identity.h ../../src/mesh_protocol.h
+	$(CC) $(CFLAGS) -I../../src test_identity.c ../../src/mesh_identity.c -o $@
+	./$@
+
+test_outbox: test_outbox.c ../../src/mesh_outbox.c ../../src/mesh_outbox.h ../../src/mesh_protocol.h
+	$(CC) $(CFLAGS) -I../../src test_outbox.c ../../src/mesh_outbox.c -o $@
+	./$@
+
+test_hold: test_hold.c ../../src/mesh_hold.c ../../src/mesh_hold.h ../../src/mesh_protocol.h
+	$(CC) $(CFLAGS) -I../../src test_hold.c ../../src/mesh_hold.c -o $@
+	./$@
+
 clean:
-	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime
+	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold

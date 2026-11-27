@@ -1,5 +1,6 @@
 #include "mesh_protocol.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -75,7 +76,7 @@ bool mesh_data_payload_decode(const uint8_t *p, size_t n, mesh_data_view_t *out)
     if (!nn || nn > MESH_MAX_NAME_BYTES || n < nn + 3 || !mesh_utf8_valid(p + 1, nn, false)) return false;
     size_t tn = p[nn + 1];
     if (!tn || tn > mesh_max_message_bytes(nn) || n != nn + tn + 2 || !mesh_utf8_valid(p + nn + 2, tn, true)) return false;
-    *out = (mesh_data_view_t){(const char *)(p + 1), nn, (const char *)(p + nn + 2), tn}; return true;
+    *out = (mesh_data_view_t){(const char *)(p + 1), nn, (const char *)(p + nn + 2), tn, NULL, 0}; return true;
 }
 
 bool mesh_node_id_is_broadcast(const char *id) { return id && strcmp(id, MESH_BROADCAST_ID) == 0; }
@@ -204,44 +205,173 @@ static bool v3_node_valid(uint16_t node) { return node >= 1 && node <= 9999; }
 
 static bool v3_type_valid(uint8_t type)
 {
-    return type == MESH_TYPE_DATA || type == MESH_TYPE_ACK || type == MESH_TYPE_HELLO;
+    return type == MESH_TYPE_DATA || type == MESH_TYPE_ACK || type == MESH_TYPE_HELLO ||
+           type == MESH_TYPE_IDENTITY;
 }
 
 /* C.1 freezes DATA and ACK payloads; the HELLO payload is defined and
  * validated in mesh_neighbour.h/.c, so only the length is checked here. */
 static bool v3_payload_valid(uint8_t type, const uint8_t *payload, uint8_t length)
 {
-    if (type == MESH_TYPE_DATA) return mesh_v3_payload_decode(payload, length, &(mesh_data_view_t){0});
+    if (type == MESH_TYPE_DATA) {
+        if (mesh_v3_payload_decode(payload, length, &(mesh_data_view_t){0})) return true;
+        const uint8_t *nonce, *sealed; size_t sealed_length;
+        return mesh_v3_sealed_dm_decode(payload, length, &nonce, &sealed, &sealed_length);
+    }
     if (type == MESH_TYPE_ACK) return length == MESH_V3_ACK_PAYLOAD_SIZE;
+    if (type == MESH_TYPE_IDENTITY)
+        return mesh_v3_identity_decode(payload, length, &(mesh_identity_view_t){0});
     return true;
 }
 
 bool mesh_v3_payload_encode(const char *name, const char *text, uint8_t *out,
                             size_t cap, size_t *out_len)
 {
+    return mesh_v3_payload_encode_to(name, text, NULL, out, cap, out_len);
+}
+
+bool mesh_v3_payload_encode_to(const char *name, const char *text, const char *to,
+                               uint8_t *out, size_t cap, size_t *out_len)
+{
     if (!name || !text || !out || !out_len) return false;
-    size_t nn = strlen(name), tn = strlen(text), need = 2 + nn + tn;
+    size_t nn = strlen(name), tn = strlen(text), ln = to ? strlen(to) : 0;
+    size_t need = 2 + nn + tn + (ln ? 1 + ln : 0);
     if (!nn || nn > MESH_V3_MAX_NAME_BYTES || !tn || tn > MESH_V3_MAX_TEXT_BYTES ||
-        need > MESH_V3_MAX_PAYLOAD || need > cap ||
+        ln > MESH_V3_MAX_TO_BYTES || need > MESH_V3_MAX_PAYLOAD || need > cap ||
         !mesh_utf8_valid((const uint8_t *)name, nn, false) ||
-        !mesh_utf8_valid((const uint8_t *)text, tn, true)) return false;
+        !mesh_utf8_valid((const uint8_t *)text, tn, true) ||
+        (ln && !mesh_utf8_valid((const uint8_t *)to, ln, false))) return false;
     out[0] = (uint8_t)nn;
     memcpy(out + 1, name, nn);
     out[nn + 1] = (uint8_t)tn;
     memcpy(out + nn + 2, text, tn);
+    if (ln) {
+        out[nn + tn + 2] = (uint8_t)ln;
+        memcpy(out + nn + tn + 3, to, ln);
+    }
     *out_len = need;
     return true;
 }
 
+/* Recipient is an optional tail, so a frame from an older node still parses. */
 bool mesh_v3_payload_decode(const uint8_t *p, size_t n, mesh_data_view_t *out)
 {
     if (!p || !out || n < 4) return false;
     size_t nn = p[0];
     if (!nn || nn > MESH_V3_MAX_NAME_BYTES || n < nn + 3) return false;
     size_t tn = p[nn + 1];
-    if (!tn || tn > MESH_V3_MAX_TEXT_BYTES || n != nn + tn + 2) return false;
+    if (!tn || tn > MESH_V3_MAX_TEXT_BYTES || n < nn + tn + 2) return false;
     if (!mesh_utf8_valid(p + 1, nn, false) || !mesh_utf8_valid(p + nn + 2, tn, true)) return false;
-    *out = (mesh_data_view_t){(const char *)(p + 1), nn, (const char *)(p + nn + 2), tn};
+    size_t base = nn + tn + 2, ln = 0;
+    if (n > base) {
+        ln = p[base];
+        if (!ln || ln > MESH_V3_MAX_TO_BYTES || n != base + 1 + ln) return false;
+        if (!mesh_utf8_valid(p + base + 1, ln, false)) return false;
+    }
+    *out = (mesh_data_view_t){(const char *)(p + 1), nn, (const char *)(p + nn + 2), tn,
+                              ln ? (const char *)(p + base + 1) : NULL, ln};
+    return true;
+}
+
+bool mesh_v3_sealed_dm_encode(const uint8_t nonce[MESH_V3_NONCE_SIZE],
+                              const uint8_t *sealed, size_t sealed_length,
+                              uint8_t *out, size_t cap, size_t *out_len)
+{
+    if (!nonce || !sealed || !out || !out_len || !sealed_length ||
+        sealed_length > MESH_V3_MAX_PAYLOAD - MESH_DM_SEALED_HEADER) return false;
+    size_t need = MESH_DM_SEALED_HEADER + sealed_length;
+    if (need > cap) return false;
+    out[0] = MESH_DM_SEALED;
+    memcpy(out + 1, nonce, MESH_V3_NONCE_SIZE);
+    memcpy(out + MESH_DM_SEALED_HEADER, sealed, sealed_length);
+    *out_len = need;
+    return true;
+}
+
+bool mesh_v3_sealed_dm_decode(const uint8_t *p, size_t n, const uint8_t **nonce,
+                              const uint8_t **sealed, size_t *sealed_len)
+{
+    if (!p || !nonce || !sealed || !sealed_len || n < MESH_DM_SEALED_MIN || p[0] != MESH_DM_SEALED)
+        return false;
+    *nonce = p + 1;
+    *sealed = p + MESH_DM_SEALED_HEADER;
+    *sealed_len = n - MESH_DM_SEALED_HEADER;
+    return true;
+}
+
+bool mesh_identity_signed_bytes(uint16_t node, const char *user, size_t un, uint32_t issued,
+                                uint8_t *out, size_t cap, size_t *out_len)
+{
+    size_t dn = strlen(MESH_IDENTITY_DOMAIN), need = dn + 2 + 1 + un + 4;
+    if (!user || !out || !out_len || node < 1 || node > 9999 || !un ||
+        un > MESH_V3_MAX_TO_BYTES || need > cap) return false;
+    memcpy(out, MESH_IDENTITY_DOMAIN, dn);
+    size_t p = dn;
+    out[p++] = (uint8_t)(node & 0xFF); out[p++] = (uint8_t)(node >> 8);
+    out[p++] = (uint8_t)un;
+    memcpy(out + p, user, un); p += un;
+    for (unsigned i = 0; i < 4; ++i) out[p++] = (uint8_t)(issued >> (8 * i));
+    *out_len = p;
+    return true;
+}
+
+bool mesh_v3_identity_encode_signed(uint16_t node, const char *user, uint32_t issued,
+                                    const uint8_t pubkey[MESH_IDENTITY_PUBKEY_SIZE],
+                                    const uint8_t signature[MESH_IDENTITY_SIGNATURE_SIZE],
+                                    uint8_t *out, size_t cap, size_t *out_len)
+{
+    if (!user || !pubkey || !signature || !out || !out_len) return false;
+    size_t un = strlen(user), need = 4 + un + 4 + MESH_IDENTITY_PUBKEY_SIZE + MESH_IDENTITY_SIGNATURE_SIZE;
+    if (node < 1 || node > 9999 || !un || un > MESH_V3_MAX_TO_BYTES ||
+        need > MESH_V3_MAX_PAYLOAD || need > cap ||
+        !mesh_utf8_valid((const uint8_t *)user, un, false)) return false;
+    out[0] = MESH_IDENTITY_ALG_ECDSA_P256;
+    out[1] = (uint8_t)(node & 0xFF); out[2] = (uint8_t)(node >> 8);
+    out[3] = (uint8_t)un;
+    memcpy(out + 4, user, un);
+    size_t p = 4 + un;
+    for (unsigned i = 0; i < 4; ++i) out[p++] = (uint8_t)(issued >> (8 * i));
+    memcpy(out + p, pubkey, MESH_IDENTITY_PUBKEY_SIZE); p += MESH_IDENTITY_PUBKEY_SIZE;
+    memcpy(out + p, signature, MESH_IDENTITY_SIGNATURE_SIZE);
+    *out_len = need;
+    return true;
+}
+
+bool mesh_v3_identity_decode(const uint8_t *payload, size_t length, mesh_identity_view_t *out)
+{
+    if (!payload || !out || !length) return false;
+    size_t signed_len = 4 + 4 + MESH_IDENTITY_PUBKEY_SIZE + MESH_IDENTITY_SIGNATURE_SIZE;
+    if (payload[0] != MESH_IDENTITY_ALG_ECDSA_P256 || length < signed_len + 1) return false;
+    uint16_t node = (uint16_t)(payload[1] | ((uint16_t)payload[2] << 8));
+    size_t n = payload[3];
+    if (node < 1 || node > 9999 || !n || n > MESH_V3_MAX_TO_BYTES ||
+        length != signed_len + n) return false;
+    if (!mesh_utf8_valid(payload + 4, n, false)) return false;
+    const uint8_t *tail = payload + 4 + n;
+    uint32_t issued = (uint32_t)tail[0] | ((uint32_t)tail[1] << 8) |
+                      ((uint32_t)tail[2] << 16) | ((uint32_t)tail[3] << 24);
+    *out = (mesh_identity_view_t){(const char *)(payload + 4), n, node, issued,
+                                  tail + 4, tail + 4 + MESH_IDENTITY_PUBKEY_SIZE};
+    return true;
+}
+
+bool mesh_recipient_split(const char *address, char node[MESH_NODE_ID_LEN + 1],
+                          char user[MESH_V3_MAX_TO_BYTES + 1])
+{
+    if (!address || !node || !user) return false;
+    node[0] = 0; user[0] = 0;
+    const char *at = strrchr(address, '@');
+    if (!at) {
+        if (strcmp(address, MESH_BROADCAST_ID) != 0 && !mesh_node_id_numeric_valid(address)) return false;
+        snprintf(node, MESH_NODE_ID_LEN + 1, "%s", address);
+        return true;
+    }
+    size_t un = (size_t)(at - address), nn = strlen(at + 1);
+    if (!un || un > MESH_V3_MAX_TO_BYTES || !nn ||
+        !mesh_node_id_numeric_valid(at + 1)) return false;
+    memcpy(user, address, un); user[un] = 0;
+    if (!mesh_utf8_valid((const uint8_t *)user, un, false)) { user[0] = 0; return false; }
+    snprintf(node, MESH_NODE_ID_LEN + 1, "%s", at + 1);
     return true;
 }
 

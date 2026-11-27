@@ -162,7 +162,7 @@
   </div>
   <div class="info-drawer" id="info-drawer" hidden>
     <div class="info-header"><span id="info-title">Node Information</span><button class="close-icon" id="close-drawer" aria-label="Close">×</button></div>
-    <div class="info-body"><div class="info-avatar-lg" id="info-avatar">MN</div><div class="info-card"><div class="info-row"><strong>Node ID:</strong> <span id="info-node-id">—</span></div><div class="info-row"><strong>Display Name:</strong> <span class="name-field"><input id="name-input" class="name-input" aria-label="Display name" /><small id="name-bytes" class="byte-hint">0 bytes</small></span></div><button id="name-save" class="name-save">Save name</button><div class="info-row"><strong>Admin:</strong> <span id="info-auth">not signed in</span> <button id="auth-open" class="name-save">Sign in</button></div><div id="admin-users-panel" hidden><div id="admin-users-list"></div><div class="info-row"><input id="admin-user-pass" type="password" class="name-input" placeholder="New password" aria-label="New password" /><small id="admin-user-note" class="byte-hint"></small></div></div><div class="info-row"><strong>Radio:</strong> <span id="info-radio">—</span></div><div class="info-row"><strong>Storage:</strong> <span id="info-storage">—</span></div></div><div class="info-card"><div class="info-row"><strong>Neighbours:</strong> <span id="info-neighbours">—</span></div><div id="neighbour-list"></div></div></div>
+    <div class="info-body"><div class="info-avatar-lg" id="info-avatar">MN</div><div class="info-card"><div class="info-row"><strong>Node ID:</strong> <span id="info-node-id">—</span></div><div class="info-row"><strong>Display Name:</strong> <span class="name-field"><input id="name-input" class="name-input" aria-label="Display name" /><small id="name-bytes" class="byte-hint">0 bytes</small></span></div><button id="name-save" class="name-save">Save name</button><div class="info-row"><strong>Admin:</strong> <span id="info-auth">not signed in</span> <button id="auth-open" class="name-save">Sign in</button></div><p id="profile-line" class="byte-hint"></p><div id="admin-users-panel" hidden><div class="info-row"><strong>Sessions:</strong> <span id="info-sessions">—</span></div><div class="info-row"><strong>Retry queue:</strong> <span id="info-waiting">0</span></div><div class="info-row"><input id="cap-input" type="number" min="4" max="8" step="1" value="7" class="name-input" aria-label="Session cap" /><button id="cap-save" class="name-save">Set cap</button><button id="history-clear" class="name-save secondary">Clear history</button><button id="reg-save" class="name-save secondary">Allow self-registration</button></div><div id="admin-users-list"></div><div class="info-row"><input id="admin-display" class="name-input" placeholder="Display name" aria-label="Display name" /><input id="admin-user-pass" type="password" class="name-input" placeholder="New password" aria-label="New password" /></div><div class="info-row"><small id="admin-user-note" class="byte-hint"></small></div><p id="radio-info" class="byte-hint"></p></div><div class="info-row"><strong>Radio:</strong> <span id="info-radio">—</span></div><div class="info-row"><strong>Storage:</strong> <span id="info-storage">—</span></div></div><div class="info-card"><div class="info-row"><strong>Neighbours:</strong> <span id="info-neighbours">—</span></div><div id="neighbour-list"></div></div></div>
   </div>
   <div class="auth-modal" id="auth-modal" hidden>
     <div class="auth-card">
@@ -170,7 +170,15 @@
       <p class="auth-note" id="auth-note">Chat stays open to everyone. This session is only for admin actions.</p>
       <label class="auth-field">User<input id="auth-user" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" /></label>
       <label class="auth-field">Password<input id="auth-pass" type="password" autocomplete="current-password" /></label>
-      <div class="auth-actions"><button id="auth-submit" class="name-save">Sign in</button><button id="auth-cancel" class="settings secondary">Cancel</button></div>
+      <div class="auth-actions"><button id="auth-submit" class="name-save">Sign in</button><button id="auth-register" class="name-save secondary" hidden>Create account</button><button id="auth-cancel" class="settings secondary">Cancel</button></div>
+    </div>
+  </div>
+  <div class="auth-modal" id="wait-page" hidden>
+    <div class="auth-card">
+      <h2 id="wait-title">All sessions are in use</h2>
+      <p class="auth-note" id="wait-note">This page retries on its own.</p>
+      <p class="auth-note" id="wait-position"></p>
+      <div class="auth-actions"><button id="wait-now" class="name-save">Try now</button><button id="wait-leave" class="settings secondary">Leave</button></div>
     </div>
   </div>
   <script>
@@ -224,9 +232,20 @@
       for (const id of [...peers]) {
         const p = document.createElement('div');
         p.className = 'chat-row' + (selected === id ? ' active' : '');
-        p.textContent = 'Node ' + id;
+        p.textContent = id.includes('@') ? id : 'Node ' + id;
         p.onclick = () => select(id);
         list.append(p);
+      }
+    }
+
+    /* Conversations are the nodes and accounts the history mentions. */
+    function refreshPeers() {
+      for (const m of records.values()) {
+        if (isBroadcast(m)) continue;
+        if (m.outgoing && m.destination === state.node_id) continue;
+        if (!m.outgoing && m.source === state.node_id) continue;
+        if (m.to) peers.add(m.to + '@' + (m.outgoing ? m.destination : m.source));
+        else peers.add(m.outgoing ? m.destination : m.source);
       }
     }
 
@@ -254,6 +273,7 @@
         text.textContent = item.text;
         const meta = document.createElement('small');
         meta.textContent = item.status || '';
+        if (item.to) meta.textContent = '\u2192 ' + item.to + (item.sealed ? ' (sealed)' : '') + (meta.textContent ? ' | ' + meta.textContent : '');
         if (item.origin === 'recovered') meta.textContent += ' | Restored from SD';
         if (item.unconfirmed) meta.textContent += ' | Unconfirmed after restart';
         if (item.outgoing && !item.broadcast && item.status === 'Sent, awaiting confirmation') meta.textContent += ' | No ACK timeout configured';
@@ -266,6 +286,10 @@
 
     function inConversation(m) {
       if (selected === '*') return m.broadcast === true || (m.broadcast === undefined && m.destination === '*');
+      if (selected.includes('@')) {
+        const at = selected.lastIndexOf('@'), user = selected.slice(0, at), node = selected.slice(at + 1);
+        return m.to === user && (m.outgoing ? m.destination === node : m.source === node);
+      }
       if (m.outgoing) return m.destination === selected;
       return !isBroadcast(m) && m.source === selected;
     }
@@ -350,6 +374,9 @@
 
     let auth = { provisioned: false, signed_in: false, admin: false, user: '' };
     let authBusy = false;
+    /* The waiting page keeps the credentials the modal collected, so a retry
+     * never re-posts the account and never asks the user to type again. */
+    let waitUser = '', waitPass = '', waitTimer = 0, waitBusy = false;
 
     function authNote(text) { $('#auth-note').textContent = text; }
     function openAuth() {
@@ -365,6 +392,94 @@
       $('#info-auth').textContent = label;
       $('#auth-open').textContent = auth.signed_in ? 'Sign out' : 'Sign in';
       $('#admin-users-panel').hidden = !auth.admin;
+              $('#info-sessions').textContent = (auth.sessions || 0) + ' of ' + (auth.cap || 7);
+        const waiting = state.waiting_retry || 0;
+        $('#info-waiting').textContent = waiting ? waiting + ' waiting for their node' : 'empty';
+      $('#profile-line').textContent = auth.signed_in ? 'Signed in as ' + auth.user + ' on node ' + (state.node_id || '\u2014') +
+        ' \u00b7 ' + (auth.sessions || 0) + ' of ' + (auth.cap || 7) + ' sessions' : '';
+      const register = $('#auth-register');
+      register.hidden = !(auth.provisioned && auth.registration_open);
+      register.onclick = registerAccount;
+      $('#reg-save').textContent = auth.registration_open ? 'Close self-registration' : 'Allow self-registration';
+      $('#reg-save').onclick = toggleRegistration;
+    }
+
+    async function toggleRegistration() {
+      const note = $('#admin-user-note');
+      try { await api('/api/users/registration', { open: !auth.registration_open }); await refresh(); }
+      catch (e) { note.textContent = 'Could not change self-registration'; }
+    }
+
+    async function registerAccount() {
+      if (authBusy) return;
+      const user = $('#auth-user').value.trim(), password = $('#auth-pass').value;
+      if (!user || password.length < 8) { authNote('Use at least 8 characters.'); return; }
+      authBusy = true; authNote('Creating account...');
+      try {
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        await api('/api/auth/register', { user, salt: toHex(salt), verifier: toHex(kdf(salt, password)) });
+        const res = await signIn(user, password);
+        if (res.error === 'queued') { startWaiting(user, password, res.position); return; }
+        $('#auth-pass').value = ''; closeAuth(); await refresh();
+      } catch (e) {
+        if (e.message === 'login_queue_full') { startWaiting(user, password, 0); return; }
+        authNote(e.message === 'registration_closed' ? 'Self-registration is closed on this node.'
+          : e.message === 'user_exists' ? 'That account already exists; sign in instead.'
+          : 'Registration failed: ' + (e.message || 'unknown error'));
+      } finally { authBusy = false; }
+    }
+
+    async function signIn(user, password) {
+      const challenge = await api('/api/login/challenge?user=' + encodeURIComponent(user));
+      if (challenge.iterations !== 10000) throw Error('this page is out of date; reload it');
+      const proof = hmacSha256(kdf(fromHex(challenge.salt), password), fromHex(challenge.challenge));
+      return api('/api/login', { user, proof: toHex(proof) });
+    }
+
+    function waitMessage(position) {
+      if (position) {
+        $('#wait-title').textContent = 'All sessions are in use';
+        $('#wait-note').textContent = 'Waiting for a session to free up. This page retries on its own, so you can leave it open.';
+        $('#wait-position').textContent = 'Queue position ' + position + '.';
+      } else {
+        $('#wait-title').textContent = 'Waiting queue is full';
+        $('#wait-note').textContent = 'Every session and every queue slot is taken. This page keeps trying, less often so it does not crowd the node.';
+        $('#wait-position').textContent = '';
+      }
+    }
+    function scheduleWait(position) {
+      if (waitTimer) clearTimeout(waitTimer);
+      waitMessage(position);
+      waitTimer = setTimeout(waitRetry, position ? 3000 : 10000);
+    }
+    function startWaiting(user, password, position) {
+      waitUser = user; waitPass = password;
+      closeAuth();
+      $('#wait-page').hidden = false;
+      scheduleWait(position);
+    }
+    function closeWait() {
+      if (waitTimer) clearTimeout(waitTimer);
+      waitTimer = 0; waitBusy = false;
+      $('#wait-page').hidden = true;
+    }
+    async function waitRetry() {
+      waitTimer = 0;
+      if ($('#wait-page').hidden || waitBusy) return;
+      waitBusy = true;
+      try {
+        const res = await signIn(waitUser, waitPass);
+        if (res.error === 'queued') { waitBusy = false; scheduleWait(res.position); return; }
+        closeWait(); $('#auth-pass').value = ''; await refresh();
+      } catch (e) {
+        waitBusy = false;
+        if (e.message === 'login_queue_full') { scheduleWait(0); return; }
+        closeWait(); $('#auth-pass').value = '';
+        if (e.message === 'locked' || e.message === 'invalid_credentials' || e.message === 'unknown_user') {
+          openAuth();
+          authNote(e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.' : 'Sign-in was refused. Check the account and password.');
+        } else authNote('Stopped waiting: ' + (e.message || 'the node is unreachable') + '.');
+      }
     }
 
     async function submitAuth() {
@@ -378,17 +493,15 @@
           await api('/api/users', { user, salt: toHex(salt), verifier: toHex(kdf(salt, password)) });
           auth.provisioned = true;
         }
-        const challenge = await api('/api/login/challenge?user=' + encodeURIComponent(user));
-        if (challenge.iterations !== 10000) throw Error('this page is out of date; reload it');
-        const proof = hmacSha256(kdf(fromHex(challenge.salt), password), fromHex(challenge.challenge));
-        const res = await api('/api/login', { user, proof: toHex(proof) });
-        if (res.error === 'queued') { authNote('All sessions are in use. Waiting, position ' + res.position + '.'); setTimeout(submitAuth, 3000); return; }
+        const res = await signIn(user, password);
+        if (res.error === 'queued') { startWaiting(user, password, res.position); return; }
         $('#auth-pass').value = ''; closeAuth(); await refresh();
       } catch (e) {
+        if (e.message === 'login_queue_full') { startWaiting(user, password, 0); return; }
         authNote(e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.'
           : e.message === 'physical_presence_required' ? 'Hold BOOT on the node for 3 seconds (release before 5), then create the account again.'
+          : e.message === 'user_exists' ? 'That account already exists; sign in instead.'
           : e.message === 'invalid_credentials' ? 'Wrong user or password.'
-          : e.message === 'queued' ? 'All sessions are in use; try again shortly.'
           : 'Sign-in failed: ' + (e.message || 'unknown error'));
       } finally { authBusy = false; btn.disabled = false; }
     }
@@ -404,6 +517,7 @@
         while (batch.more) { batch = await api('/api/messages?since=' + lastSeq); for (const item of batch.messages) records.set((item.outgoing ? 'out:' : 'in:') + (item.outgoing ? item.handle : item.id) + ':' + (item.outgoing ? item.handle : item.id), item); lastSeq = Math.max(lastSeq, batch.sequence); }
         headerName.textContent = 'Node ' + state.node_id + ' / ' + (state.display_name || '');
         updateStatus();
+        refreshPeers();
         renderList();
         renderMessages();
         const store = state.storage || {};
@@ -421,7 +535,7 @@
       if (new TextEncoder().encode(text).length > (state.max_message_bytes || 20)) { error.textContent = 'Message exceeds ' + (state.max_message_bytes || 20) + ' bytes'; return; }
       sending = true; countBytes();
       try { await api('/api/send', { destination: selected, text }); msgInput.value = ''; drafts.set(selected, ''); error.textContent = ''; await refresh(); }
-      catch (e) { error.textContent = e.message || 'Send failed'; }
+      catch (e) { error.textContent = e.message === 'unknown_recipient' ? 'That account has not announced itself on that node' : (e.message || 'Send failed'); }
       finally { sending = false; countBytes(); }
     }
 
@@ -436,11 +550,18 @@
           const row = document.createElement('div');
           row.className = 'info-row';
           const label = document.createElement('strong');
-          label.textContent = 'Node ' + nb.node + ' / ' + nb.rssi + ' dBm' + (nb.two_way ? ' / two-way' : '');
+          label.textContent = 'Node ' + nb.node + (nb.user ? ' / ' + nb.user + (nb.verified ? '' : ' (unverified)') : '') + ' / ' + nb.rssi + ' dBm' + (nb.two_way ? ' / two-way' : '');
           const bars = document.createElement('span');
           bars.textContent = '\u25AE'.repeat(nb.bars) + '\u25AF'.repeat(4 - nb.bars);
           bars.title = nb.bars + ' of 4 bars';
           row.append(label, bars);
+          if (nb.user) {
+            const open = document.createElement('button');
+            open.className = 'name-save secondary';
+            open.textContent = 'Message';
+            open.onclick = () => { const address = nb.user + '@' + nb.node; peers.add(address); select(address); };
+            row.append(open);
+          }
           list.append(row);
         }
       } catch (e) { $('#info-neighbours').textContent = 'unavailable'; }
@@ -455,15 +576,20 @@
           const row = document.createElement('div');
           row.className = 'info-row';
           const label = document.createElement('strong');
-          label.textContent = u.user + (u.admin ? ' (admin)' : '');
-          const rotate = document.createElement('button');
-          rotate.className = 'name-save'; rotate.textContent = 'Set password'; rotate.onclick = () => setUserPassword(u.user);
-          const remove = document.createElement('button');
-          remove.className = 'name-save secondary'; remove.textContent = 'Remove'; remove.onclick = () => removeUser(u.user);
-          row.append(label, rotate, remove);
+          label.textContent = u.user + (u.admin ? ' (admin)' : '') + (u.enabled === false ? ' (disabled)' : '') + (u.display ? ' / ' + u.display : '');
+          const button = (text, fn, secondary) => { const b = document.createElement('button'); b.className = 'name-save' + (secondary ? ' secondary' : ''); b.textContent = text; b.onclick = fn; return b; };
+          row.append(label,
+            button('Name', () => setUserDisplay(u.user)),
+            button('Password', () => setUserPassword(u.user)),
+            button(u.admin ? 'Make user' : 'Make admin', () => setUserRole(u.user, !u.admin)),
+            button(u.enabled === false ? 'Enable' : 'Disable', () => setUserEnabled(u.user, u.enabled === false)),
+            button('Remove', () => removeUser(u.user), true));
           list.append(row);
         }
         if (!rows.users.length) list.textContent = 'No accounts yet';
+        const radio = await api('/api/radio');
+        $('#radio-info').textContent = 'Radio ' + (radio.frequency_hz / 1000000).toFixed(3) + ' MHz, ' + radio.power_dbm +
+          ' dBm, SF' + radio.spreading_factor + '/BW' + radio.bandwidth_khz + ' kHz · key ' + radio.key_fingerprint;
       } catch (e) { list.textContent = 'unavailable'; }
     }
 
@@ -477,6 +603,34 @@
         note.textContent = 'Password changed for ' + user;
         await refresh();
       } catch (e) { note.textContent = e.message === 'unknown_user' ? 'No such account' : 'Password change failed'; }
+    }
+
+    async function setUserDisplay(user) {
+      const note = $('#admin-user-note'), display = $('#admin-display').value.trim();
+      try {
+        await api('/api/users/display', { user, display_name: display });
+        $('#admin-display').value = '';
+        note.textContent = display ? 'Name set for ' + user : 'Name cleared for ' + user;
+        await refresh();
+      } catch (e) { note.textContent = e.message === 'invalid_display_name' ? 'Invalid or reserved name' : 'Name change failed'; }
+    }
+
+    async function setUserRole(user, admin) {
+      const note = $('#admin-user-note');
+      try {
+        await api('/api/users/role', { user, admin });
+        note.textContent = admin ? user + ' is now an admin' : user + ' is now a user';
+        await refresh();
+      } catch (e) { note.textContent = e.message === 'last_admin' ? 'Keep at least one enabled admin' : 'Role change failed'; }
+    }
+
+    async function setUserEnabled(user, enabled) {
+      const note = $('#admin-user-note');
+      try {
+        await api('/api/users/enable', { user, enabled });
+        note.textContent = enabled ? user + ' enabled' : user + ' disabled';
+        await refresh();
+      } catch (e) { note.textContent = e.message === 'last_admin' ? 'Keep at least one enabled admin' : 'Change failed'; }
     }
 
     async function removeUser(user) {
@@ -519,7 +673,7 @@
       } finally { btn.disabled = false; }
     }
 
-    function showSettings() { infoDrawer.hidden = false; $('#info-node-id').textContent = state.node_id || '—'; $('#name-input').value = state.display_name || ''; $('#name-save').textContent = 'Save name'; countNameBytes(); $('#info-radio').textContent = state.radio || '—'; $('#info-storage').textContent = (state.storage && state.storage.mounted) ? (state.storage.writable ? 'SD ready' : 'SD degraded') : (state.storage && state.storage.state || 'SD unavailable'); showNeighbours(); }
+    function showSettings() { infoDrawer.hidden = false; $('#cap-input').value = auth.cap || 7; $('#info-node-id').textContent = state.node_id || '—'; $('#name-input').value = state.display_name || ''; $('#name-save').textContent = 'Save name'; countNameBytes(); $('#info-radio').textContent = state.radio || '—'; $('#info-storage').textContent = (state.storage && state.storage.mounted) ? (state.storage.writable ? 'SD ready' : 'SD degraded') : (state.storage && state.storage.state || 'SD unavailable'); showNeighbours(); }
     function closeSettings() { infoDrawer.hidden = true; }
 
     document.addEventListener('DOMContentLoaded', async () => {
@@ -531,6 +685,24 @@
       $('#auth-submit').onclick = submitAuth;
       $('#auth-cancel').onclick = closeAuth;
       $('#auth-pass').onkeydown = e => { if (e.key === 'Enter') submitAuth(); };
+      $('#wait-now').onclick = () => { if (waitTimer) { clearTimeout(waitTimer); waitTimer = 0; } waitRetry(); };
+      $('#wait-leave').onclick = () => { closeWait(); openAuth(); authNote('Left the queue. The node frees your queue slot within a minute.'); };
+      $('#cap-save').onclick = async () => {
+        try {
+          const res = await api('/api/auth/cap', { cap: Number($('#cap-input').value) });
+          $('#admin-user-note').textContent = 'Session cap is now ' + res.cap + '.';
+          await refresh();
+        } catch (e) { $('#admin-user-note').textContent = e.message === 'cap_out_of_range' ? 'Use 4 to 8 sessions' : 'Cap change failed'; }
+      };
+      $('#history-clear').onclick = async () => {
+        if (!confirm('Clear the chat history on this node? The SD archive is not touched.')) return;
+        try {
+          await api('/api/history/clear', {});
+          records.clear(); lastSeq = 0;
+          $('#admin-user-note').textContent = 'History cleared.';
+          await refresh(); renderMessages();
+        } catch (e) { $('#admin-user-note').textContent = 'Clear failed'; }
+      };
       $('#auth-open').onclick = async () => {
         if (!auth.signed_in) { openAuth(); return; }
         try { await api('/api/logout', {}); } catch (e) {}

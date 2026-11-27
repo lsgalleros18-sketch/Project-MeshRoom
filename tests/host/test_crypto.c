@@ -78,5 +78,39 @@ int main(void)
     memcpy(opened, sealed, wire_length);
     opened[MESH_V3_OFF_PAYLOAD_LENGTH] = MESH_V3_MAX_PAYLOAD + 1;
     assert(!mesh_crypto_frame_seal(&key, opened, MESH_V3_MAX_PAYLOAD + 1));
+
+    /* Identity signatures: a record verifies only under the key that signed it
+     * and only for the exact bytes, so a swapped node or account is refused. */
+    uint8_t private_key[MESH_CRYPTO_ID_KEY_SIZE], public_key[MESH_CRYPTO_PUBKEY_SIZE],
+            other_public[MESH_CRYPTO_PUBKEY_SIZE], signature[MESH_CRYPTO_SIG_SIZE];
+    for (unsigned i = 0; i < sizeof private_key; ++i) private_key[i] = (uint8_t)(i * 7 + 3);
+    assert(mesh_crypto_identity_public(private_key, public_key));
+    assert(mesh_crypto_identity_public(private_key, other_public) &&
+           !memcmp(public_key, other_public, sizeof public_key));
+    uint8_t message[64];
+    size_t message_length = 0;
+    assert(mesh_identity_signed_bytes(1234, "alice", 5, 7, message, sizeof message, &message_length));
+    assert(mesh_crypto_identity_sign(private_key, message, message_length, signature));
+    assert(mesh_crypto_identity_verify(public_key, message, message_length, signature));
+    assert(!mesh_crypto_identity_verify(public_key, message, message_length - 1, signature));
+    signature[0] ^= 1;
+    assert(!mesh_crypto_identity_verify(public_key, message, message_length, signature));
+    assert(!mesh_crypto_identity_sign(NULL, message, message_length, signature));
+    assert(!mesh_crypto_identity_verify(NULL, message, message_length, signature));
+
+    /* Static-static ECDH: both sides derive the same secret and key, and a
+     * different context derives a different key. */
+    uint8_t peer_priv[MESH_CRYPTO_ID_KEY_SIZE], peer_pub[MESH_CRYPTO_PUBKEY_SIZE];
+    uint8_t side_a[MESH_CRYPTO_KEY_SIZE], side_b[MESH_CRYPTO_KEY_SIZE];
+    uint8_t dm_key[MESH_CRYPTO_KEY_SIZE], context_key[MESH_CRYPTO_KEY_SIZE];
+    for (unsigned i = 0; i < sizeof peer_priv; ++i) peer_priv[i] = (uint8_t)(i * 13 + 1);
+    assert(mesh_crypto_identity_public(peer_priv, peer_pub));
+    assert(mesh_crypto_ecdh(private_key, peer_pub, side_a));
+    assert(mesh_crypto_ecdh(peer_priv, public_key, side_b));
+    assert(!memcmp(side_a, side_b, sizeof side_a));
+    assert(mesh_crypto_kdf(side_a, "mr-dm", dm_key));
+    assert(mesh_crypto_kdf(side_b, "mr-dm", context_key) && !memcmp(dm_key, context_key, sizeof dm_key));
+    assert(mesh_crypto_kdf(side_a, "mr-other", context_key) && memcmp(dm_key, context_key, sizeof dm_key) != 0);
+    assert(!mesh_crypto_ecdh(NULL, peer_pub, side_a) && !mesh_crypto_kdf(NULL, "x", dm_key));
     return 0;
 }

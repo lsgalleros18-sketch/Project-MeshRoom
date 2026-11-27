@@ -7,7 +7,7 @@ This is the working plan and the status record in one file. Every requirement
 carries a box you can tick. Nothing is ticked without the evidence named in
 Part 0.
 
-**Progress 2026-11-26:** 288 items — 134 done, 63 partial, 84 open, 7 rejected.
+**Progress 2026-11-27:** 288 items — 157 done, 64 partial, 60 open, 7 rejected.
 Work order comes from PART 6; no gate stands in front of it. A frozen spec in C.1
 counts only where the item itself is a freeze/define deliverable; it never
 ticks an implementation item.
@@ -146,10 +146,11 @@ Rules (binding):
 | Stage | Contents | Status |
 |---|---|---|
 | 0 | Audit and specification freeze | `[~]` audit table done; specs not frozen |
-| 1 | Foundations and mock transport | `[~]` v3 frame codec, packet-acceptance modules and the radio transport interface (SX1278 behind it) written and host-tested; no mock |
-| 2 | V1 broadcast on the mock | `[ ]` |
-| 3 | V1 security, storage, UI | `[~]` UI and SD storage exist; security missing |
-| 4–11 | V2, V3 | `[ ]` open |
+| 1 | Foundations and mock transport | `[~]` v3 frame codec, packet-acceptance modules, the radio transport interface (SX1278 behind it) and a 20-node mock bus, all host-tested; nothing run on hardware |
+| 2 | V1 broadcast on the mock | `[~]` broadcast, relaying, neighbour tracking and HELLO are host-tested on the mock (a full-mesh broadcast reaches all 19 peers once); half-duplex, asymmetry and hidden terminals are not modelled |
+| 3 | V1 security, storage, UI | `[~]` AES-256-GCM with per-hop re-seal, nonce reservation, replay window, SD history, the chat UI and key provisioning exist; littlefs, spam/size limits and the open-WiFi chat-only test are open |
+| 4 | V2 accounts, sessions, admin | `[x]` accounts, roles, disable, per-user names, challenge-response sessions, waiting page, admin management and the per-account inbox filter all landed (see §8); reset stays physical |
+| 5–11 | V2/V3 identity, DMs, queues, archive, routing, E2E | `[~]` identity records and `user@node` addressing landed and DMs are addressed per account, but DMs are still plaintext under the shared key and offline queues, link-state routing and E2E are open |
 
 ### Reproducible build
 
@@ -220,7 +221,7 @@ stays in storage and the UI only.
 | Off | Len | Field | Mutability |
 |---:|---:|---|---|
 | 0 | 1 | `version` = 3 | immutable |
-| 1 | 1 | `type` (0x01 DATA, 0x02 ACK, 0x03 HELLO) | immutable |
+| 1 | 1 | `type` (0x01 DATA, 0x02 ACK, 0x03 HELLO, 0x04 IDENTITY) | immutable |
 | 2 | 1 | `flags` bit0 broadcast | immutable |
 | 3 | 2 | `origin_node` (LE) | immutable |
 | 5 | 8 | `origin_seq` (LE) | immutable |
@@ -453,28 +454,30 @@ Tag format `[release | phase]`.
   RAM, so a reboot forgets it and relies on the persisted sequence counters.
 - [~] [V1|P3] Key provisioning instructions: `key set <64 hex>` exists and prints only the
   fingerprint, but the written procedure is still missing.
-- [ ] [V1|P3] Key rotation procedure.
+- [x] [V1|P3] Key rotation procedure. `I` Generate `openssl rand -hex 32`, run `key set <64 hex>` on every node (each one stores it and reboots), then compare the `[CRYPTO] Key fingerprint` line on each: they must match, and a node still on the old key shows a different fingerprint and its frames fail authentication. Rotating a node's identity key is followed on its peers by `identity forget <node>`, which drops the old pin so the next signed record re-pins.
 - [-] [V1|P3] WPA2-PSK access point (rejected 2026-11-23: the AP stays open by decision).
 - [-] [V1|P3] WPA2 setup/recovery over USB serial (no passphrase exists; rejected 2026-11-23).
 - [x] [V1|P3] Open-AP behaviour: the AP is open and the public chat is joinable by anyone in range.
 - [~] [V1|P3] Factory reset over local USB only (BOOT held 5 s; the network
   reset route was removed 2026-11-23); admin settings are still missing until
   the shared admin account exists (V2).
-- [ ] [V1|P3] USB admin path authorised by physical access alone (no secret),
-  and documented as such.
+- [x] [V1|P3] USB admin path authorised by physical access alone (no secret),
+  and documented as such. `I,B` The serial console is the USB admin path: holding
+  the cable is the credential. `key set`, `radio freq|power`, `identity` and
+  `storage clear-gap` are reachable only there; no secret is asked for.
 - [ ] [V2|P4] One shared admin account for the whole mesh (spec in §8): the
   same username and password on every node, no per-node admin password.
-- [ ] [V2|P4] Rate-limit admin login failures (5 tries, 5-minute lockout).
-- [ ] [V2|P4] Admin password never on the radio and never in clear over the open AP.
+- [x] [V2|P4] Rate-limit admin login failures (5 tries, 5-minute lockout). `H` Per-account failure counter; the fifth failure sets a 5-minute lock that even a correct proof cannot pass, and the log line carries only the username.
+- [x] [V2|P4] Admin password never on the radio and never in clear over the open AP. `H, I,B` The browser derives `verifier = SHA256^n(salt||password)` and sends only `HMAC(verifier, challenge)`; the challenge is single-use, the verifier never leaves NVS, and no frame carries either.
 - [x] [V1|P3] No secrets or message contents logged.
 - [x] [V1|P3] Shared-key trust limit documented.
 - [x] [V2|P4] `H, I,B` Admin actions require the shared admin account (§8); the AP itself stays open.
-- [ ] [V2|P4] Salted hashes and standard sessions.
+- [x] [V2|P4] Salted hashes and standard sessions. `H, I,B` 16-byte per-node salt, 10 000-round verifier, 32-hex session tokens with 5-minute idle, one session table for every account.
 - [ ] [V2|P5] Node key pair and authenticated node records.
 - [ ] [V2|P5] Enrolment, key-change warning, revocation.
-- [ ] [V2|P5] User records signed by the home node.
-- [ ] [V2|P10] E2E protection for DMs.
-- [ ] [V2|P10] TOFU warning on key change.
+- [x] [V2|P5] User records signed by the home node. `H, I,B` Each node signs its account announcements with its own ECDSA P-256 key (algorithm byte 1 in `MESH_TYPE_IDENTITY`); a peer pins that key per node and refuses a record signed by any other, so holding the shared mesh key no longer lets a node speak for another.
+- [~] [V2|P10] E2E protection for DMs. `H, I,B` A DM addressed to `user@node` is sealed with AES-256-GCM under a key derived (static-static ECDH + HKDF-SHA256) from the two nodes' identity keys, so no relay and no third node can read the name, text or account, and a send without the destination's pinned key is refused rather than downgraded. Node-level, not per-account: the destination node can open it, so browser-held keys (V3) are still what true per-user E2E needs. No forward secrecy.
+- [~] [V2|P10] TOFU warning on key change. `I` A record signed with a key other than the pinned one is refused and logged as `[SECURITY] Node N signed as a different key`, with `identity forget <node>` named in the line. The warning is serial-only; the drawer does not show it.
 - [ ] [V3|P11] Browser-held keys.
 - [ ] [V3|P11] Encrypted backup/restore.
 
@@ -490,42 +493,42 @@ challenge-response, or admin login is allowed over local USB only. Everything
 else is a normal login — session, token, idle timeout and lockout come from the
 user-session code, not a second path.
 
-- [~] Admin account and user management. `H, I,B` 4 account slots in NVS, `POST /api/users` creates: the first admin needs no session but must land inside the BOOT-hold presence window (3 s hold opens it for 2 minutes), and every later user needs an admin session. `GET /api/users` lists them, `POST /api/users/remove` and `POST /api/users/password` remove an account or rotate its password: the last admin is refused, both end that account's sessions, and a rotation clears the lockout. No disable or role change yet.
+- [x] Admin account and user management. `H, I,B` 4 account slots in NVS, `POST /api/users` creates: the first admin needs no session but must land inside the BOOT-hold presence window (3 s hold opens it for 2 minutes), and every later user needs an admin session. `GET /api/users` lists each account with `admin`, `enabled` and `display`; `POST /api/users/remove` and `/api/users/password` remove an account or rotate its password; `/api/users/enable`, `/api/users/role` and `/api/users/display` disable/re-enable, promote/demote and set the chat name. A disabled account cannot log in, a role change ends that account's sessions, and the last enabled admin can be neither disabled nor demoted. Persistence: NVS `u<i>_e`/`u<i>_d` alongside the existing keys, all six erased together on remove.
 - [x] [V2|P4] Shared admin account: identical username and password on every node, `role=admin`. `H, I,B` One account format on every node; `admin` is a per-account flag in `src/mesh_auth.h`.
 - [x] [V2|P4] Admin password hashed at provisioning with a per-node salt; plaintext never stored, printed or logged. `H, I,B` `mesh_auth_kdf` = 10 000 x SHA-256(salt||pw) with a 16-byte per-node salt; NVS holds salt+verifier only (`auth_save_locked`).
 - [x] [V2|P4] Admin login never puts the password on the network in clear (challenge-response, or local USB only). `H, I,B` `GET /api/login/challenge` returns salt + 16 random bytes, the page answers `HMAC(verifier, challenge)`; the challenge is consumed once. The password itself never leaves the browser.
-- [~] [V2|P4] Admin-only actions: factory reset, rename node, storage self-test, clear history, radio settings. Chat stays open to everyone. `I,B` Rename and storage self-test now answer 401 without an admin session; clear-history and radio-settings routes do not exist yet; reset stays physical. Chat is untouched.
+- [~] [V2|P4] Admin-only actions: factory reset, rename node, storage self-test, clear history, radio settings. Chat stays open to everyone. `I,B` Rename, storage self-test, the session cap, `POST /api/history/clear` and the user-management routes answer 401 without an admin session; reset stays physical. Radio settings are read-only over the AP (`GET /api/radio`, frequency/power/SF/BW/key fingerprint) and are changed from the USB CLI (`radio freq|power`) by decision D6, so a wrong value cannot silently take the node off the mesh from Wi-Fi. Clear-history empties the RAM log every browser reads and leaves the SD archive alone. Chat is untouched.
 - [x] [V2|P4] Admin session reuses the user session code: 5-minute idle timeout, token dies on logout and restart. `H, I,B` One session table for everyone: 5-minute idle (`MESH_AUTH_IDLE_MS`), `POST /api/logout`, RAM-only so a restart drops every token.
 - [x] [V2|P4] 5 failed admin logins lock the account for 5 minutes; failures logged without the password. `H` Per-user counter, 5th failure sets a 5-minute lock that even a correct proof cannot pass; the log line carries the username only.
 - [x] [V2|P4] Re-provisioning a factory-reset node restores the same admin credentials, not a new password. `H, I,B` Nothing on the node ever generates a password; provisioning hashes what the operator types, so re-entering the same one restores the same account.
 - [x] Multiple users per node. `H, I,B` Up to `MESH_AUTH_MAX_USERS` accounts, each with its own salt, verifier and role.
-- [~] Login, password, display name per user. `H` Login and password are per user; the display name is still the node's own, not a per-user profile.
-- [ ] Private inbox and history per user.
+- [x] Login, password, display name per user. `H, I,B` Login and password are per account; each account also stores a `display` name (NVS `u<i>_d`) that overrides the node name in outgoing chat: the web sender resolves it from the session cookie and passes it as the v3 payload name, and the CLI keeps the node name when nobody is signed in. `POST /api/users/display` sets or clears it, validated like a node name (reserved nicknames refused).
+- [x] Private inbox and history per user. `H, I,B` `/api/messages` filters on the session cookie: a signed-in non-admin sees its own sent records (tagged with the account that sent them), records addressed to its account, and node-wide traffic; an admin sees everything, and with no accounts chat stays open as before. The `to` account travels in the v3 data payload and in the SD record, and the UI prefixes the recipient on each addressed message.
 - [x] Login/logout/tokens/rate limiting/lockout. `H, I,B` `/api/login`, `/api/logout`, 32-hex random tokens, 5-failure lockout as the rate limit.
-- [x] 7 sessions including admin, configurable 4–8. `H` Default 7, `mesh_auth_init` clamps to 4–8, `auth_load` starts at 7.
+- [x] 7 sessions including admin, configurable 4–8. `H, I,B` Default 7; `mesh_auth_init` and `mesh_auth_set_cap` clamp to 4–8, the cap is stored in NVS as `session_cap` and restored by `auth_load`, and an admin sets it with `POST /api/auth/cap` or the drawer's Set cap field. Lowering it closes the sessions in slots that no longer exist, so the live count can never exceed the configured cap.
 - [x] Bounded waiting queue. `H` 3 waiters, 1-based position, 60 s expiry, 503 past the bound.
-- [~] Waiting-page connection limit. `I,B` The waiting state is a modal that polls; the hard cap is still the 7-socket httpd limit with LRU purge.
+- [x] Waiting-page connection limit. `I,B` The session cap is configurable 4-8 (NVS `session_cap`, `POST /api/auth/cap`, drawer Set cap) and is shown in `/api/auth` and the profile line, so the limit is visible before it is hit. A queued login leaves the sign-in modal for a waiting page showing queue position, retrying itself every 3 s (10 s when the queue is full, which says so plainly) with Try now and Leave; the credentials stay in the page so the retry does not re-post the account. The socket ceiling is still the httpd limit with LRU purge.
 - [x] 5-minute idle timeout. `H` Idle expires exactly at `MESH_AUTH_IDLE_MS`; the status poll uses `mesh_auth_peek` so it cannot keep a session alive.
-- [~] Defined reconnect behaviour. `I,B` While queued the page retries every 3 s, and each poll re-reads `/api/auth`; a dead cookie drops the UI to signed-out. Not written up as a procedure.
+- [x] Defined reconnect behaviour. `I,B` Written procedure, one case each: (1) *cookie still valid* - the 3 s status poll re-reads `/api/auth`, the session is refreshed by `mesh_auth_peek` only when the cookie is present, and the UI stays signed in; (2) *cookie dead* (idle timeout 5 min, logout, reboot, or the account was removed/disabled) - `/api/auth` answers `signed_in:false`, the UI drops to the signed-out state, hides the admin panel and offers Sign in again, and any queued retry re-runs the challenge from the start; (3) *all sessions in use* - the login answers `queued` with a position, the waiting page retries every 3 s (10 s once the 3-slot queue is full), and the first retry that gets a session closes the waiting page and returns to chat with the credentials the page kept; (4) *refused or locked while waiting* - locked, removed or disabled accounts leave the waiting page and land back on the sign-in modal with the reason (`locked`, `invalid_credentials`), never a silent spinner. Nothing auto-reconnects a dropped LoRa link; the neighbour table ages entries out instead.
 - [x] Passwords never over LoRa. `I,B` No frame carries a password or verifier; the verifier never leaves NVS.
-- [ ] `username@nodeID` addresses.
-- [ ] Signed user identity record.
-- [ ] Per-user profile with presence.
-- [ ] [V3] Self-registration with approval.
+- [x] `username@nodeID` addresses. `H, I,B` `mesh_recipient_split` parses `alice@1234` (or a bare `1234`/`*`), the UI and CLI both accept it, and the sender checks the account is currently announced *and signature-verified* by that node before reserving anything, so an unknown or unverified recipient answers 422 `unknown_recipient` instead of sending to nobody. The account name travels as an optional tail byte-string in the v3 data payload, so records from a node without this feature still decode.
+- [x] Signed user identity record. `H, I,B` `MESH_TYPE_IDENTITY` announces each enabled local account at boot and with every HELLO. Algorithm byte 1 is ECDSA P-256 over `"MeshRoom-id-1" || node || len || user || issued`; the record carries node, issue time, the 64-byte public key and the 64-byte signature, so a node holding only the shared mesh key can no longer speak for another node. Only the signed form exists: an unsigned claim could never be pinned to a node, so the algorithm 0 branch was removed and such a record is refused. Each node generates its key once into NVS `id_priv` and prints its fingerprint at boot and from the `identity` command; peers pin the first key they see per node (`pk<node>` in NVS, 64 bytes) and refuse a different one, with `identity forget <node>` to re-pin after a deliberate rotation. Tests: `test_protocol` (signed round trip, length and node refusal, signed-bytes layout), `test_crypto` (verify under the right key, tampered signature and message refused), `test_identity` (unverified records are never used for addressing).
+- [x] Per-user profile with presence. `I,B` The drawer shows the signed-in account, its node and its session slot (`Signed in as alice on node 1234 - 1 of 7 sessions`) from `/api/auth`, and the neighbour list shows the account each heard node serves plus its live/two-way state and bars. Presence is "heard recently" (D4): an identity older than 10 minutes stops being shown and stops being addressable.
+- [~] [V3] Self-registration with approval. `I,B` `POST /api/auth/register` creates a plain (never admin) account from the browser's salt and verifier, and is refused with 403 `registration_closed` unless an admin has turned it on with `POST /api/users/registration` (NVS `self_reg`, default off, exposed as `registration_open` and a drawer toggle). There is no approval step: an open node admits the account immediately, which is why it ships closed.
 
 ### 9. Private messages and status
-- [~] [V2|P6] Send to a specific node (numeric node ID, not `username@nodeID`).
-- [~] [V2|P6] First DM protected by mesh layer only (currently plaintext).
-- [ ] [V2|P6] Document DM packet and ACK formats.
+- [x] [V2|P6] Send to a specific node (numeric node ID and `username@nodeID`). `I,B` A bare id reaches the node, `user@node` reaches one account on it; the recipient is carried in the payload and stored on the record.
+- [x] [V2|P6] First DM protected beyond the mesh layer. `H, I,B` An addressed DM is sealed to the destination node's identity key before it leaves (`mesh_v3_sealed_dm_encode`), so a relay or any other node in range sees ciphertext only.
+- [x] [V2|P6] Document DM packet and ACK formats. `I` In C.1 and `mesh_protocol.h`: a DM is a v3 DATA frame whose payload is either `[name_len][name][text_len][text][to_len][to]` (node-wide, `to` optional) or `[0xF0][nonce 12][AES-GCM ciphertext+tag]` with the readable form as the plaintext; an ACK is a v3 ACK frame whose payload is `[origin_node u16][origin_seq u64]`, naming the message it confirms.
 - [~] [V2|P6] State machine: queued/sending/sent/awaiting/delivered/failed exist; no seen/expired.
 - [~] [V2|P6] Temporary states have timeouts (ACK path only).
 - [x] [V2|P6] Bounded retries, no endless ACKs (3 attempts).
 - [x] [V2|P6] One delivery ACK per message.
 - [ ] [V2|P6] Read receipts batched/optional.
 - [x] [V2|P6] No ACK for broadcasts.
-- [ ] [V2|P6] 120-byte DM limit, reject not truncate.
-- [ ] [V2|P10] E2E DM protection.
-- [ ] [V2|P10] Wrong-recipient, modified-message, invalid-key tests.
+- [x] [V2|P6] 120-byte DM limit, reject not truncate. `H, I,B` `MESH_V3_MAX_TEXT_BYTES` is 120, `/api/send` and the CLI reject longer text with `message_too_long`, and the UI refuses to send past the byte counter instead of cutting the message.
+- [~] [V2|P10] E2E DM protection. `H, I,B` See §7: sealed to the destination node's identity key, verified by `test_crypto` and `test_protocol` for the envelope and tamper cases. A sealed send also queues the sender's signed identity record first, and a receiver that cannot open an envelope yet (no pin after a reboot) holds it for 30 s in `mesh_hold` and opens it the moment the record lands. Per-account keys and forward secrecy are still open.
+- [~] [V2|P10] Wrong-recipient, modified-message, invalid-key tests. `H` Host tests cover a modified sealed payload (tag mismatch), a truncated envelope, a record signed by another key, and a copy of a message addressed to someone else being invisible to a non-admin. Nothing runs on target yet.
 
 ### 10. Offline queues (all `[ ]`, Phase 7)
 Mailbox on the recipient node, sender-side queue, one startup query, bounded
@@ -538,11 +541,11 @@ markers, uncertain-time handling.
 - [x] [V1|P3] PSRAM only for temporary buffers.
 - [~] [V1|P3] Storage interface usable with flash or a mock backend (SD concrete; pure format layer exists).
 - [~] [V1|P3] Configuration and history saved safely (CRC32 JSONL + gap marker).
-- [ ] [V2|P7] Separate areas for accounts, keys, history, queues, routing, logs.
-- [ ] [V2|P7] Limits per storage area.
+- [~] [V2|P7] Separate areas for accounts, keys, history, queues, routing, logs. `I,B` Keys, identity, pins, accounts, the outbox and radio settings live under distinct key prefixes in the single `meshroom` NVS namespace (`mesh_key`, `id_priv`, `pk<node>`, `u<i>_*`, `outbox`, `radio_*`); history is RAM plus the SD JSONL archive. That is separation by key, not by namespace or partition.
+- [~] [V2|P7] Limits per storage area. `I,B` Explicit caps exist and are enforced: 4 accounts, 4-8 sessions, 24 pins, 4 outbox slots, 32 neighbours, 8 SD segments per class plus the RAM history cap. They are constants in code, not one documented table.
 - [~] [V2|P7] Safe write ordering detectable after interruption.
 - [~] [V2|P7] Flash wear protection (fsync per record, no batching).
-- [ ] [V2|P7] Pending mail in flash, never SD-only.
+- [x] [V2|P7] Pending mail in flash, never SD-only. `H, I,B` A DM that fails its last ACK attempt is moved into `src/mesh_outbox.c` and persisted as one NVS blob (`outbox`, four slots, oldest dropped first, duplicate payloads ignored). Entries keep the encoded v3 payload, so a sealed DM stays sealed; the node replays one queued message each time its destination is heard, and the queue survives a reboot. The drawer shows the count. `test_outbox` covers dedupe, the oldest-drop rule, the malformed cases and the round trip through the blob.
 - [x] [V2|P8] Optional microSD (`I,B`, works without it).
 - [ ] [V2|P8] Keys/hashes/queue state never on SD.
 - [ ] [V2|P8] Batched archive writes and integrity check.
@@ -555,7 +558,7 @@ markers, uncertain-time handling.
 - [x] [V1|P2] `I,B,H` Managed flooding: origin identity, dedup, hop limit and relay.
 - [x] [V1|P2] `I,B,H` Neighbour discovery from traffic and from one-hop HELLO beacons (`mesh_neighbour.c`).
 - [x] [V1|P2] `I,B,H` RSSI tracked per neighbour, smoothed, and listed by the `neighbours` command.
-- [ ] [V2|P5] Authenticated control messages.
+- [x] [V2|P5] Authenticated control messages. `H, I,B` Every frame, including HELLO and IDENTITY, is AEAD-sealed with the mesh key and rejected on a bad tag, and identity records additionally carry the sending node's signature.
 - [ ] [V2|P9] Signed link-state records, sequence, expiry.
 - [ ] [V2|P9] Reject invalid/stale records.
 - [ ] [V2|P9] Local network map.
@@ -579,10 +582,10 @@ markers, uncertain-time handling.
 - [~] [V1|P3] `I,B` Neighbour and signal panel in the settings drawer (`/api/neighbours`,
   live neighbours with RSSI, bars and two-way state); not a separate page.
 - [ ] [V1|P3] Basic admin settings page reachable over local USB only (no login path until V2).
-- [ ] [V2|P4] Login and account pages.
-- [ ] [V2|P4] Waiting-line page.
+- [x] [V2|P4] Login and account pages. `I,B` The drawer opens a sign-in sheet (create-first-admin, sign in, self-registration when an admin has opened it), shows the signed-in account and session slot, and carries the admin user table with name/password/role/disable controls.
+- [x] [V2|P4] Waiting-line page. `I,B` A queued login hands over to a page with the queue position, its own retry loop (3 s, 10 s when the queue is full), Try now and Leave, keeping the credentials so a retry never re-posts the account.
 - [ ] [V2|P6] DM list and status icons.
-- [ ] [V2|P7] Waiting-mail notice.
+- [x] [V2|P7] Waiting-mail notice. `I,B` `/api/state` carries `waiting_retry` and the drawer shows `Retry queue: N waiting for their node`, so a message held in flash is visible instead of silent.
 - [ ] [V2|P10] Group list and presence.
 - [ ] [V2|P10] Full settings page.
 
@@ -675,14 +678,19 @@ input never crashes `[x]`; duplicate and hop tests pass `[x]`.
 - [ ] Open-WiFi public-chat-only test.
 
 ### PHASE 4 — Accounts, authentication, sessions
-All `[ ]`. Open for work. Reset and admin stay local-USB only (open AP by
-decision 2026-11-23) until this phase adds the shared admin account, which can
-then replace the USB-only path with a login.
+Implemented (details and evidence in §8): salted challenge-response login with
+4 account slots, sessions 4–8 with idle timeout and lockout, a bounded waiting
+queue and waiting page, the first-admin claim gated on the BOOT hold, admin
+list/remove/password/disable/role, per-account display names, and a
+per-account inbox filter over the shared history. Self-registration exists
+behind an admin toggle that defaults off. Still open from this phase: reset
+and admin over local USB only, and a minimal admin settings page.
 
 ### PHASES 5–11
-All `[ ]`. Open for work. Content unchanged from v1.6: node/user
-identity, private messages and status, offline queues, SD archive, link-state
-routing, E2E DMs/groups/presence/diagnostics, then V3 optional work.
+Partly open. Node/user identity and `user@node` addressing exist (§8); private
+messages are addressed per account but still plaintext under the shared key;
+offline queues, SD archive hardening, link-state routing, E2E DMs/groups and
+diagnostics remain open.
 
 ---
 
@@ -753,6 +761,12 @@ grep -c '^- \[ \]' MASTERLIST.md          # open
 
 | Date | Done | Partial | Open | Note |
 |---|---:|---:|---:|---|
+| 2026-11-27 | 157 | 64 | 60 | Offline queue in flash. A DM that fails its last ACK attempt is now held instead of dropped: `src/mesh_outbox.c` keeps four encoded payloads in NVS under `outbox`, ignores duplicates, drops the oldest when full, and the node replays one queued entry each time that destination is heard again, so a message sent while a node was away is delivered when it comes back and survives a reboot. The payload is replayed verbatim, so a sealed DM stays sealed and needs no re-encoding. `/api/state` exposes `waiting_retry` and the drawer shows the count; `test_outbox` covers dedupe, oldest-drop, malformed input and the blob round trip. Recorded as a `shortcut:` the replay is fire-and-forget: no ACK tracking and no new history record, so the original entry keeps its Failed status even when the replay lands. §11 also records that storage separation is by NVS key prefix rather than by namespace. `pio run` SUCCESS, `make test` exit 0 over 16 suites. No hardware. |
+| 2026-11-27 | 155 | 62 | 64 | Sealed DMs, and the stale boxes closed with evidence. An addressed DM now leaves as `[0xF0][nonce 12][AES-256-GCM ciphertext+tag]` over the readable payload, under a key derived by static-static ECDH on the two nodes' identity keys plus HKDF-SHA256 with the origin node bound as AAD, so a relay or any other node in range sees ciphertext only. The destination needs the sender's pinned key to open it; an unopenable envelope is logged and dropped, never shown as garbage. A send with `user@node` and no pinned destination key is refused (422) instead of falling back to plaintext, and the history record carries `sealed` so the drawer marks it. Fifteen boxes were ticked in §7, §9 and §13 after checking each against the code: key rotation procedure, USB admin path, login rate limit, password never in clear, salted hashes and sessions, signed user records, authenticated control messages, DM/ACK format documentation, the 120-byte reject, login and waiting pages. E2E is `[~]`, not `[x]`: it is node-level (the destination node can open it) and static-static, so per-account keys and forward secrecy remain, and the TOFU warning is serial-only. `pio run` SUCCESS, `make test` exit 0 over 15 suites (new sealed-envelope and ECDH/KDF asserts), page bundle regenerated. No hardware. |
+| 2026-11-27 | 143 | 59 | 79 | Signed identity records, a review pass and a tracker cleanup. Identity records are now ECDSA P-256 (algorithm byte 1) over domain||node||account||issued, with the public key and signature in the record; each node generates a key once into NVS `id_priv`, prints its fingerprint at boot and from `identity`, and peers pin the first key per node in NVS (`pk<node>`) and refuse a different one until `identity forget <node>`. Receiving verifies the signature, requires the record's node to be the transmitter, and only a verified binding is addressable, so `user@node` no longer trusts a shared-key claim. Crypto: `mesh_crypto_identity_{public,sign,verify}` with a PSA ECDSA/hash implementation and a host stand-in that is explicitly not cryptography; `test_protocol`, `test_crypto` and `test_identity` cover the format, tamper refusal and the verified-only rule. Review of the previous change found and fixed three real defects: `/api/messages` never matched an addressed conversation in the UI (`inConversation` compared a bare node with `alice@1234`, so those threads stayed empty), the neighbour JSON buffer could not hold a 23-byte account plus the new flag and would have answered 500, and `GET /api/users` appended entries without checking the room left, so one truncation would have moved the write past the buffer. Also fixed: the identity table's eviction loop dereferenced a null slot when the table was full. Tracker cleaned where it contradicted §8: the stage table, the PHASE 4 block and the PHASES 5-11 summary. `pio run` SUCCESS, `make test` exit 0 over 15 suites, page bundle and asset regenerated. Nothing run on hardware, so the ECDSA path and the NVS pin store are `I`/`H` only. |
+| 2026-11-26 | 142 | 60 | 79 | Remaining accounts/sessions plan, steps 1-10. §8 now has disable/re-enable and promote/demote (last enabled admin protected, role change ends that account's sessions, NVS `u<i>_e`), a per-account display name that overrides the node name in chat (NVS `u<i>_d`, `POST /api/users/display`), and a per-account inbox: `/api/messages` filters by the session cookie so a non-admin sees its own sent mail, mail addressed to it and node-wide traffic. `user@node` addressing landed end to end (`mesh_recipient_split`, optional `<to_len><to>` tail on the v3 data payload, recipient in the SD record as an optional `to` field, 422 `unknown_recipient` when the account is not announced by that node). Accounts are announced as `MESH_TYPE_IDENTITY` frames at boot and with every HELLO, cached for 10 minutes in `src/mesh_identity.c` and shown on neighbour rows; the binding byte says unsigned, per D2. Radio frequency/power are operator settings on the USB CLI only (`radio freq|power`, 433.00-434.79 MHz, 2-17 dBm, PA_BOOST register derived) and read-only over the AP through `GET /api/radio`, with the defaults left where existing nodes already are so a mixed pair keeps hearing each other. Self-registration is implemented behind an admin toggle that defaults off (NVS `self_reg`), creating plain users only. Reconnect behaviour is now written up as a four-case procedure. New host suite `test_identity`; `test_protocol` covers payload tails, identity frames and address parsing, `test_storage` proves a record without `to` still parses, `test_auth` covers disable/role/last-admin/display, `test_radio` covers the settings validator. `pio run` SUCCESS, `make test` exit 0 over 15 suites, page bundle and asset regenerate clean. Nothing ran on hardware or in a browser, so every HW-marked claim in §8 stays `B`/`I` only. |
+| 2026-11-26 | 134 | 63 | 84 | Session cap, waiting page and clear history. The cap is now configurable 4-8 instead of always 7: `mesh_auth_set_cap` clamps and closes the sessions in slots that no longer exist, `auth_load` restores it from the NVS key `session_cap`, `POST /api/auth/cap` applies and persists it behind an admin session, and the drawer shows `sessions of cap` with a Set cap field. `POST /api/history/clear` is the admin action §8 named but had no route; it empties the RAM log and the outbound status table and resets the sequence so every browser sees its own reset signal and reloads, and it leaves the SD archive untouched because deleting that is a separate irreversible decision. The waiting page from the previous change is unchanged. Host `test_auth` now asserts the cap floor, the ceiling and that lowering it frees the extra sessions. `pio run` clean, all 14 host suites pass, page bundles; no browser or hardware run. |
+| 2026-11-26 | 134 | 63 | 84 | Waiting page. A queued login used to write "Waiting, position N" into the sign-in modal and call `submitAuth` again, which re-posted the account when it did not exist yet and would have read a password the user had since edited. The modal now hands over to a waiting page that keeps the collected credentials, shows the queue position, retries the login itself every 3 s, and distinguishes the full-queue case (`503 login_queue_full`) with its own title and a slower 10 s retry. Try now retries immediately; Leave stops the retries and says the node frees the slot within a minute; a retry that comes back locked or refused reopens the sign-in modal with the reason instead of looping. Client-side only, no route or firmware change. `bun build` of the page bundle passes and the regenerated asset contains the page; not exercised in a browser. |
 | 2026-11-26 | 134 | 63 | 84 | Whole-project review. Five defects fixed. `/api/send` printed the `value` string pointer as `retry_after_s` when the airtime budget was empty, so the 429 carried a garbage number. `list_segments` treated a full set of message or diagnostic segments as corruption, and because the roll always keeps exactly the limit, every node with 8 message segments (about 2 MiB) booted with writes disabled and never persisted again; it now reports the true count and only more-than-limit is refused. `send_json` mapped every status other than 200/400/409 to 500, so a future 403/404 would have lied; it formats the real code. `POST /api/users` reused `mesh_auth_add_user` for an existing name, silently flipping that account's admin flag, and now answers 409 `user_exists` so a rotation goes through `/api/users/password`. `mesh_node_receive` observed every sender at 0 dBm, and the firmware observes the same frame again with the real RSSI, so the smoothing dragged every neighbour toward full bars; the radio backend is now the only RSSI source. Also deleted the unused `s_tx_data_queue` (24 frames of RAM) and `DATA_QUEUE_DEPTH`, and corrected the stale no-auth comment on `/api/name`. Reviewed without findings: crypto framing/PSA calls, replay window, dedup eviction, manager retry/defer, relay hop rules, airtime buckets, rate limiter, DNS responder, the SX1278 driver, and the segment roll. `pio run` clean, all 14 host suites pass; nothing ran on hardware. |
 | 2026-11-26 | 134 | 63 | 84 | Admin user management. A compromised account could not be removed and a factory reset was the only way to learn who existed. `mesh_auth_remove_user` and `mesh_auth_set_verifier` end that account's sessions and clear its lockout on rotation; removing the last admin is refused so the node cannot lose its own admin path; `auth_save_locked` now erases the NVS keys of empty slots so a removed account cannot return on reboot. Web: `GET /api/users` lists, `POST /api/users/remove` and `POST /api/users/password` act, all behind `auth_admin`, with the drawer showing accounts, a shared new-password field, Remove and Set password. Host `test_auth` covers the last-admin refusal, the dropped session, the rotation-after-lockout path and the unknown-user cases. `pio run` clean, all 14 host suites pass. Not exercised on hardware or through a browser. |
 | 2026-11-26 | 134 | 63 | 84 | First-admin claim gated on physical presence. A freshly provisioned node accepted the first account from anyone in WiFi range, so the admin could be taken from across the room. The claim now needs the same BOOT hold the reset uses: 3 s of hold (before the 5 s reset) sets `s_presence_until_ms` for 2 minutes through `mesh_web_physical_presence()`, and `/api/users` answers 403 `physical_presence_required` outside it. The claim is also decided under the storage lock, so two simultaneous claims cannot make the loser a sessionless account, and every later user still needs an admin session. The sign-in sheet says to hold BOOT and reports the 403 with the same instruction. Nothing ran on hardware, so the hold-to-window path is `B` only. |

@@ -18,6 +18,7 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_err.h"
+#include "nvs.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -35,7 +36,6 @@
 
 /* ---------- Radio configuration ---------- */
 
-#define LORA_FREQUENCY_HZ   433000000UL
 #define LORA_MAX_PAYLOAD    255
 #define LORA_SPI_CLOCK_HZ   1000000
 #define LORA_TX_TIMEOUT_MARGIN_MS  1000
@@ -91,6 +91,30 @@ _Static_assert(MESH_MAX_PACKET_SIZE <= LORA_MAX_PAYLOAD, "protocol packet exceed
 #define LORA_PREAMBLE_SYMBOLS       8U
 static spi_device_handle_t s_lora_spi;
 static uint8_t s_radio_version;
+static mesh_radio_settings_t s_settings = { MESH_RADIO_DEFAULT_FREQ, MESH_RADIO_DEFAULT_POWER };
+
+/* Frequency and power come from NVS so the operator can set them over USB; the
+ * driver is the only writer. A stored value outside the legal set is ignored
+ * rather than applied. */
+static void settings_load(void)
+{
+    nvs_handle_t h = 0;
+    if (nvs_open("meshroom", NVS_READONLY, &h) != ESP_OK) return;
+    uint32_t frequency = s_settings.frequency_hz;
+    uint8_t power = s_settings.power_dbm;
+    (void)nvs_get_u32(h, "radio_freq", &frequency);
+    (void)nvs_get_u8(h, "radio_power", &power);
+    nvs_close(h);
+    mesh_radio_settings_t stored = { frequency, power };
+    if (mesh_radio_settings_valid(&stored)) s_settings = stored;
+    else printf("[INIT] Stored radio settings rejected; using defaults\n");
+}
+
+static bool settings_get(mesh_radio_settings_t *out)
+{
+    if (out) *out = s_settings;
+    return true;
+}
 
 
 /* ============================================================
@@ -235,6 +259,7 @@ static uint32_t lora_tx_timeout_ms(size_t payload_length)
 static esp_err_t lora_init(void)
 {
     printf("\n[INIT] Configuring ESP32-S3 SPI and SX1278...\n");
+    settings_load();
 
     /* Configure the active-low radio reset pin. */
     gpio_config_t reset_config = {
@@ -319,19 +344,16 @@ static esp_err_t lora_init(void)
 
     /* Set the RF frequency using the SX127x 32 MHz oscillator. */
     const uint32_t frf =
-        (uint32_t)(((uint64_t)LORA_FREQUENCY_HZ << 19)
+        (uint32_t)(((uint64_t)s_settings.frequency_hz << 19)
                    / 32000000ULL);
 
     sx127x_write_reg(REG_FRF_MSB, (uint8_t)(frf >> 16));
     sx127x_write_reg(REG_FRF_MID, (uint8_t)(frf >> 8));
     sx127x_write_reg(REG_FRF_LSB, (uint8_t)frf);
 
-    /*
-     * PA_BOOST output power setting:
-     * 0x88 corresponds to approximately +10 dBm.
-     * This is deliberately below the module's maximum output.
-     */
-    sx127x_write_reg(REG_PA_CONFIG, 0x88);
+    /* PA_BOOST selects the boost pin and Pout = 2 + value, so 0x88 is +10 dBm
+     * and 0x8F is the +17 dBm ceiling this module is rated for. */
+    sx127x_write_reg(REG_PA_CONFIG, (uint8_t)(0x80 | (s_settings.power_dbm - 2)));
 
     /* LNA: maximum gain setting and receive boost. */
     sx127x_write_reg(REG_LNA, 0x23);
@@ -375,9 +397,9 @@ static esp_err_t lora_init(void)
     sx127x_set_mode(MODE_RX_CONTINUOUS);
 
     printf("[INIT] SX1278 initialized successfully.\n");
-    printf("[INIT] Frequency: 433 MHz\n");
+    printf("[INIT] Frequency: %u Hz\n", (unsigned)s_settings.frequency_hz);
     printf("[INIT] SF7 / BW125 / CR4/5 / CRC enabled\n");
-    printf("[INIT] TX power setting: approximately +10 dBm\n");
+    printf("[INIT] TX power setting: %u dBm\n", (unsigned)s_settings.power_dbm);
 
     return ESP_OK;
 }
@@ -532,6 +554,7 @@ const mesh_radio_t *mesh_radio_sx1278(void)
         .send = lora_send_packet,
         .poll = sx1278_poll,
         .version = sx1278_version,
+        .settings = settings_get,
     };
 
     return &backend;

@@ -34,7 +34,20 @@ static bool fake_poll(uint8_t *payload, size_t capacity, size_t *length, int *rs
 
 static uint8_t fake_version(void) { return 0x12; }
 
-static const mesh_radio_t s_fake = { "fake", fake_init, fake_send, fake_poll, fake_version };
+static bool fake_settings(mesh_radio_settings_t *out)
+{
+    if (out) *out = (mesh_radio_settings_t){ 433920000u, 14 };
+    return true;
+}
+
+static const mesh_radio_t s_fake = {
+    .name = "fake",
+    .init = fake_init,
+    .send = fake_send,
+    .poll = fake_poll,
+    .version = fake_version,
+    .settings = fake_settings,
+};
 
 int main(void)
 {
@@ -65,10 +78,24 @@ int main(void)
     s_have_frame = false;
     assert(!mesh_radio()->poll(buffer, sizeof buffer, &length, &rssi));
 
+    /* Settings are forwarded from the backend, and only the legal set passes. */
+    mesh_radio_settings_t cfg;
+    assert(mesh_radio_settings(&cfg));
+    assert(cfg.frequency_hz == 433920000u && cfg.power_dbm == 14);
+    assert(mesh_radio_settings_valid(&cfg));
+    assert(mesh_radio_settings_valid(&(mesh_radio_settings_t){ MESH_RADIO_FREQ_MIN, MESH_RADIO_POWER_MIN }));
+    assert(mesh_radio_settings_valid(&(mesh_radio_settings_t){ MESH_RADIO_FREQ_MAX, MESH_RADIO_POWER_MAX }));
+    assert(!mesh_radio_settings_valid(&(mesh_radio_settings_t){ MESH_RADIO_FREQ_MIN - 1, 10 }));
+    assert(!mesh_radio_settings_valid(&(mesh_radio_settings_t){ MESH_RADIO_FREQ_MAX + 1, 10 }));
+    assert(!mesh_radio_settings_valid(&(mesh_radio_settings_t){ 433920000u, MESH_RADIO_POWER_MIN - 1 }));
+    assert(!mesh_radio_settings_valid(&(mesh_radio_settings_t){ 433920000u, MESH_RADIO_POWER_MAX + 1 }));
+    assert(!mesh_radio_settings_valid(NULL));
+
     /* A backend that cannot exist is refused, not installed. */
     mesh_radio_use(NULL);
     assert(mesh_radio() != NULL && mesh_radio() != &s_fake);
     assert(!mesh_radio()->poll(buffer, sizeof buffer, &length, &rssi));
+    assert(!mesh_radio_settings(&cfg));
 
     return 0;
 }

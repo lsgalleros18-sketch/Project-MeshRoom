@@ -129,6 +129,17 @@ void mesh_auth_init(mesh_auth_t *auth, unsigned session_cap)
     auth->cap = session_cap > MESH_AUTH_MAX_SESSIONS ? MESH_AUTH_MAX_SESSIONS : session_cap;
 }
 
+unsigned mesh_auth_set_cap(mesh_auth_t *auth, unsigned session_cap)
+{
+    if (!auth) return 0;
+    if (session_cap < 4) session_cap = 4;
+    if (session_cap > MESH_AUTH_MAX_SESSIONS) session_cap = MESH_AUTH_MAX_SESSIONS;
+    for (unsigned i = session_cap; i < MESH_AUTH_MAX_SESSIONS; ++i)
+        memset(&auth->sessions[i], 0, sizeof auth->sessions[i]);
+    auth->cap = session_cap;
+    return auth->cap;
+}
+
 static bool name_ok(const char *name)
 {
     size_t n = name ? bounded_len(name, MESH_AUTH_NAME) : 0;
@@ -162,6 +173,7 @@ bool mesh_auth_add_user(mesh_auth_t *auth, const char *name, bool admin,
     memset(user, 0, sizeof *user);
     user->used = true;
     user->admin = admin;
+    user->enabled = true;
     snprintf(user->name, sizeof user->name, "%s", name);
     memcpy(user->salt, salt, MESH_AUTH_SALT);
     memcpy(user->verifier, verifier, MESH_AUTH_VERIFIER);
@@ -183,11 +195,49 @@ bool mesh_auth_remove_user(mesh_auth_t *auth, const char *name)
     if (user->admin) {
         unsigned admins = 0;
         for (unsigned i = 0; i < MESH_AUTH_MAX_USERS; ++i)
-            if (auth->users[i].used && auth->users[i].admin) ++admins;
+            if (auth->users[i].used && auth->users[i].admin && auth->users[i].enabled) ++admins;
         if (admins < 2) return false;
     }
     memset(user, 0, sizeof *user);
     drop_sessions(auth, name);
+    return true;
+}
+
+static unsigned enabled_admins(const mesh_auth_t *auth, const mesh_auth_user_t *skip)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < MESH_AUTH_MAX_USERS; ++i)
+        if (auth->users[i].used && auth->users[i].admin && auth->users[i].enabled &&
+            &auth->users[i] != skip) ++n;
+    return n;
+}
+
+bool mesh_auth_set_enabled(mesh_auth_t *auth, const char *name, bool enabled)
+{
+    mesh_auth_user_t *user = mesh_auth_find(auth, name);
+    if (!user) return false;
+    if (!enabled && user->admin && enabled_admins(auth, user) == 0) return false;
+    user->enabled = enabled;
+    if (!enabled) drop_sessions(auth, name);
+    return true;
+}
+
+bool mesh_auth_set_admin(mesh_auth_t *auth, const char *name, bool admin)
+{
+    mesh_auth_user_t *user = mesh_auth_find(auth, name);
+    if (!user) return false;
+    if (!admin && user->enabled && enabled_admins(auth, user) == 0) return false;
+    user->admin = admin;
+    /* A session carries the role it was opened with. */
+    drop_sessions(auth, name);
+    return true;
+}
+
+bool mesh_auth_set_display(mesh_auth_t *auth, const char *name, const char *display)
+{
+    mesh_auth_user_t *user = mesh_auth_find(auth, name);
+    if (!user) return false;
+    snprintf(user->display, sizeof user->display, "%s", display ? display : "");
     return true;
 }
 
@@ -218,7 +268,7 @@ bool mesh_auth_provisioned(const mesh_auth_t *auth)
 {
     if (!auth) return false;
     for (unsigned i = 0; i < MESH_AUTH_MAX_USERS; ++i)
-        if (auth->users[i].used && auth->users[i].admin) return true;
+        if (auth->users[i].used && auth->users[i].admin && auth->users[i].enabled) return true;
     return false;
 }
 
@@ -279,6 +329,7 @@ mesh_auth_result_t mesh_auth_login(mesh_auth_t *auth, const char *name, const ui
     mesh_auth_purge(auth, now_ms);
     mesh_auth_user_t *user = mesh_auth_find(auth, name);
     if (!user) return MESH_AUTH_BAD;
+    if (!user->enabled) return MESH_AUTH_BAD;
     if (user->lock_until && (int32_t)(now_ms - user->lock_until) < 0) return MESH_AUTH_LOCKED;
     if (!auth->challenge_live || strcmp(auth->challenge_user, name) != 0) return MESH_AUTH_NO_CHALLENGE;
     auth->challenge_live = false;

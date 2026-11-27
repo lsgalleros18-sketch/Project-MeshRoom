@@ -13,6 +13,7 @@
 #define MESH_AUTH_MAX_SESSIONS 8
 #define MESH_AUTH_WAIT_MAX 3
 #define MESH_AUTH_NAME 24
+#define MESH_AUTH_DISPLAY 24
 #define MESH_AUTH_SALT 16
 #define MESH_AUTH_VERIFIER 32
 #define MESH_AUTH_CHALLENGE 16
@@ -32,7 +33,10 @@
 typedef struct {
     bool used;
     char name[MESH_AUTH_NAME];
+    /* Shown in chat instead of the node's name while this account sends. */
+    char display[MESH_AUTH_DISPLAY];
     bool admin;
+    bool enabled;
     uint8_t salt[MESH_AUTH_SALT];
     uint8_t verifier[MESH_AUTH_VERIFIER];
     uint8_t fails;
@@ -83,16 +87,26 @@ void mesh_auth_proof(const uint8_t verifier[MESH_AUTH_VERIFIER],
                      uint8_t out[32]);
 
 void mesh_auth_init(mesh_auth_t *auth, unsigned session_cap);
+/* Changes the cap at runtime, clamped to 4-8. Lowering it closes the sessions
+ * that sat in slots which no longer exist; returns the cap actually applied. */
+unsigned mesh_auth_set_cap(mesh_auth_t *auth, unsigned session_cap);
 bool mesh_auth_add_user(mesh_auth_t *auth, const char *name, bool admin,
                         const uint8_t salt[MESH_AUTH_SALT], const uint8_t verifier[MESH_AUTH_VERIFIER]);
 const mesh_auth_user_t *mesh_auth_user(const mesh_auth_t *auth, const char *name);
 const mesh_auth_user_t *mesh_auth_user_at(const mesh_auth_t *auth, unsigned index);
+/* True when at least one enabled admin exists. */
 bool mesh_auth_provisioned(const mesh_auth_t *auth);
 
 /* Admin user management. The last admin cannot be removed: with no admin left
  * the only way back in would be the physical first-claim. Both calls end that
  * account's sessions, so a compromised login dies with the change. */
 bool mesh_auth_remove_user(mesh_auth_t *auth, const char *name);
+/* Disable/re-enable, promote/demote, and the per-account chat name. A disabled
+ * account cannot log in, a role change ends that account's sessions, and the
+ * last enabled admin can be neither disabled nor demoted. */
+bool mesh_auth_set_enabled(mesh_auth_t *auth, const char *name, bool enabled);
+bool mesh_auth_set_admin(mesh_auth_t *auth, const char *name, bool admin);
+bool mesh_auth_set_display(mesh_auth_t *auth, const char *name, const char *display);
 bool mesh_auth_set_verifier(mesh_auth_t *auth, const char *name,
                             const uint8_t salt[MESH_AUTH_SALT], const uint8_t verifier[MESH_AUTH_VERIFIER]);
 

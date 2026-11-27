@@ -27,6 +27,9 @@
 #include "nvs.h"
 #include "esp_system.h"
 #include "mesh_neighbour.h"
+#include "mesh_identity.h"
+#include "mesh_hold.h"
+#include "mesh_outbox.h"
 #include "mesh_airtime.h"
 
 #include "freertos/FreeRTOS.h"
@@ -103,6 +106,18 @@ static mesh_dedup_entry_t *s_dedup_entries;
 static mesh_crypto_key_t s_key;
 static uint32_t s_nonce_prefix;
 static mesh_neighbour_table_t s_neighbours;
+/* Account announcements, written by radio_task and read by the web layer;
+ * both take s_neighbour_mutex. */
+static mesh_identity_table_t s_identity;
+/* radio_task owns the outbox; the counter is mirrored for the drawer. */
+static mesh_outbox_t s_outbox;
+static mesh_hold_t s_hold;
+static unsigned s_waiting_retry;
+/* This node's signing key. shortcut: stored in plaintext NVS, the same
+ * protection the shared mesh key already has; wrap it once NVS encryption or
+ * per-node provisioning exists. */
+static uint8_t s_id_priv[MESH_CRYPTO_ID_KEY_SIZE], s_id_pub[MESH_CRYPTO_PUBKEY_SIZE];
+static bool s_id_ready;
 /* radio_task owns the table. Writers lock it and so does the one foreign
  * reader (the web task); the console paths already run in radio_task. */
 static SemaphoreHandle_t s_neighbour_mutex;
@@ -281,14 +296,99 @@ static bool keys_store_and_restart(const mesh_crypto_key_t *key)
     return true;
 }
 
-static bool mesh_send(const char *destination, const uint8_t *payload, size_t length, uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error)
+static bool pin_read(uint16_t node, uint8_t out[MESH_CRYPTO_PUBKEY_SIZE]);
+static bool queue_identity(const char *user);
+
+/* The AAD binds the envelope to the node that sent it, so a sealed payload
+ * cannot be replayed as if another node had written it. */
+static void dm_aad(uint16_t node, uint8_t aad[MESH_DM_SEALED_AAD_SIZE + 2])
+{
+    memcpy(aad, MESH_DM_SEALED_AAD, MESH_DM_SEALED_AAD_SIZE);
+    aad[MESH_DM_SEALED_AAD_SIZE] = (uint8_t)(node & 0xFF);
+    aad[MESH_DM_SEALED_AAD_SIZE + 1] = (uint8_t)(node >> 8);
+}
+
+/* Static-static ECDH on the two identity keys: no ephemeral key, so no forward
+ * secrecy, but no relay or other node in range can read the envelope.
+ * shortcut: a stolen identity key opens older traffic, upgrade when the payload
+ * budget can carry an ephemeral exchange. */
+static bool dm_key(uint16_t peer_node, mesh_crypto_key_t *key)
+{
+    uint8_t peer[MESH_CRYPTO_PUBKEY_SIZE], secret[MESH_CRYPTO_KEY_SIZE];
+    return s_id_ready && pin_read(peer_node, peer) &&
+           mesh_crypto_ecdh(s_id_priv, peer, secret) &&
+           mesh_crypto_kdf(secret, MESH_DM_SEALED_AAD, key->bytes);
+}
+
+static bool seal_dm(const char *destination, const char *to, const char *from,
+                    const char *text, uint8_t *out, size_t cap, size_t *out_len)
+{
+    uint8_t inner[MESH_V3_MAX_PAYLOAD], nonce[MESH_V3_NONCE_SIZE], sealed[MESH_V3_MAX_PAYLOAD];
+    uint8_t aad[MESH_DM_SEALED_AAD_SIZE + 2];
+    mesh_crypto_key_t key = { 0 };
+    size_t inner_length = 0;
+    uint16_t node = node_number(destination);
+    if (!node || !dm_key(node, &key) ||
+        !mesh_v3_payload_encode_to(from, text, to, inner, sizeof inner, &inner_length)) return false;
+    esp_fill_random(nonce, sizeof nonce);
+    dm_aad(s_self_node, aad);
+    if (!mesh_crypto_aead_seal(&key, nonce, aad, sizeof aad, inner, inner_length, sealed)) return false;
+    return mesh_v3_sealed_dm_encode(nonce, sealed, inner_length + MESH_V3_TAG_SIZE, out, cap, out_len);
+}
+
+typedef enum { DM_NOT_SEALED, DM_OPENED, DM_UNOPENABLE } dm_open_result_t;
+
+/* UNOPENABLE is separate from NOT_SEALED so the caller can hold an envelope
+ * whose sender's key has not arrived yet. */
+static dm_open_result_t open_sealed_dm(uint16_t origin_node, const uint8_t *payload,
+                                       size_t payload_length, mesh_data_view_t *message,
+                                       uint8_t *plaintext, size_t capacity)
+{
+    const uint8_t *nonce, *sealed;
+    size_t sealed_length = 0;
+    uint8_t aad[MESH_DM_SEALED_AAD_SIZE + 2];
+    mesh_crypto_key_t key = { 0 };
+    if (!mesh_v3_sealed_dm_decode(payload, payload_length, &nonce, &sealed, &sealed_length))
+        return DM_NOT_SEALED;
+    if (!dm_key(origin_node, &key) || sealed_length > capacity) return DM_UNOPENABLE;
+    dm_aad(origin_node, aad);
+    if (!mesh_crypto_aead_open(&key, nonce, aad, sizeof aad, sealed, sealed_length, plaintext))
+        return DM_UNOPENABLE;
+    return mesh_v3_payload_decode(plaintext, sealed_length - MESH_V3_TAG_SIZE, message)
+               ? DM_OPENED : DM_UNOPENABLE;
+}
+
+static bool mesh_send(const char *destination, const char *to, const char *sender_name, const uint8_t *payload, size_t length, uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error)
 {
     bool broadcast = mesh_node_id_is_broadcast(destination);
     if(error)*error=MESH_WEB_SEND_INTERNAL;
     char active_name[MESH_MAX_NAME_BYTES + 1]; mesh_web_copy_name(active_name);
+    const char *from = sender_name && *sender_name ? sender_name : active_name;
+    /* An account recipient must be one the destination has announced, or the
+     * message would be addressed to a mailbox that node does not host. */
+    if (to && *to) {
+        uint16_t host = 0; bool known;
+        xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
+        known = mesh_identity_node(&s_identity, to, (uint32_t)(esp_timer_get_time() / 1000), &host);
+        xSemaphoreGive(s_neighbour_mutex);
+        if (!known || broadcast || host != node_number(destination)) {
+            if (error) *error = MESH_WEB_SEND_UNKNOWN_RECIPIENT;
+            return false;
+        }
+    }
     uint8_t encoded[MESH_V3_MAX_PAYLOAD]; size_t encoded_length = 0;
-    if ((!broadcast && !mesh_node_id_numeric_valid(destination)) || !payload || length == 0 ||
-        !mesh_v3_payload_encode(active_name, (const char *)payload, encoded, sizeof(encoded), &encoded_length)) return false;
+    if ((!broadcast && !mesh_node_id_numeric_valid(destination)) || !payload || length == 0) return false;
+    if (to && *to) {
+        /* A peer that just booted has not pinned our key yet, so our signed
+         * record goes out ahead of the envelope. */
+        if (strlen(from) <= MESH_V3_MAX_TO_BYTES) (void)queue_identity(from);
+        /* A per-account DM must never leave in clear: without the destination's
+         * pinned key the send is refused rather than downgraded. */
+        if (!seal_dm(destination, to, from, (const char *)payload, encoded, sizeof encoded, &encoded_length)) {
+            if (error) *error = MESH_WEB_SEND_UNKNOWN_RECIPIENT;
+            return false;
+        }
+    } else if (!mesh_v3_payload_encode_to(from, (const char *)payload, to, encoded, sizeof(encoded), &encoded_length)) return false;
 
     xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
     if (strcmp(s_node_id, "NODE_UNSET") == 0 || s_self_node == 0) { xSemaphoreGive(s_manager_mutex); return false; }
@@ -345,6 +445,66 @@ static bool mesh_send(const char *destination, const uint8_t *payload, size_t le
     return ok;
 }
 
+static void outbox_save(void)
+{
+    uint8_t blob[MESH_OUTBOX_BLOB_MAX];
+    size_t length = mesh_outbox_serialize(&s_outbox, blob, sizeof blob);
+    nvs_handle_t h = 0;
+    if (!length || nvs_open("meshroom", NVS_READWRITE, &h) != ESP_OK) return;
+    bool ok = nvs_set_blob(h, "outbox", blob, length) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    if (!ok) printf("[OUTBOX] Could not persist the retry queue\n");
+}
+
+static void outbox_load(void)
+{
+    uint8_t blob[MESH_OUTBOX_BLOB_MAX];
+    size_t length = sizeof blob;
+    nvs_handle_t h = 0;
+    mesh_outbox_init(&s_outbox);
+    if (nvs_open("meshroom", NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_blob(h, "outbox", blob, &length) == ESP_OK)
+        (void)mesh_outbox_load(&s_outbox, blob, length);
+    nvs_close(h);
+    s_waiting_retry = mesh_outbox_count(&s_outbox);
+    mesh_web_set_waiting_retry(s_waiting_retry);
+    if (s_waiting_retry) printf("[OUTBOX] %u message(s) waiting for their node\n", s_waiting_retry);
+}
+
+/* Resends a queued payload verbatim, so a sealed DM stays sealed. */
+static bool transmit_stored(const char *destination, const uint8_t *payload, size_t payload_length)
+{
+    xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
+    if (strcmp(s_node_id, "NODE_UNSET") == 0 || s_self_node == 0 || payload_length == 0 ||
+        payload_length > MESH_V3_MAX_PAYLOAD) {
+        xSemaphoreGive(s_manager_mutex);
+        return false;
+    }
+    uint64_t seq = take_counter(&s_seq_block, "seq_next");
+    uint64_t nonce = seq ? take_counter(&s_nonce_block, "nonce_next") : 0;
+    if (!seq || !nonce) {
+        xSemaphoreGive(s_manager_mutex);
+        return false;
+    }
+    mesh_v3_frame_t frame = { .type = MESH_TYPE_DATA,
+        .destination_node = (uint16_t)node_number(destination),
+        .origin_node = s_self_node, .origin_seq = seq,
+        .origin_hop_limit = MESH_V3_MAX_HOP_LIMIT, .remaining_hops = MESH_V3_MAX_HOP_LIMIT,
+        .tx_node = s_self_node, .nonce_prefix = s_nonce_prefix, .nonce_counter = nonce,
+        .payload_length = (uint8_t)payload_length };
+    memcpy(frame.payload, payload, payload_length);
+    /* No pending slot and no history: this is a best-effort replay of a message
+     * the sender already reports as failed. */
+    tx_item_t item = { .message_id = (uint32_t)seq, .type = MESH_TYPE_DATA };
+    size_t length = 0;
+    bool ok = mesh_node_seal(&s_key, &frame, item.bytes, sizeof item.bytes, &length);
+    item.length = (uint16_t)length;
+    if (ok) ok = xQueueSend(s_data_queue, &item, 0) == pdTRUE;
+    xSemaphoreGive(s_manager_mutex);
+    if (ok) printf("[TX] Replayed a queued message to %s\n", destination);
+    return ok;
+}
+
 static void mesh_on_tx_done(uint32_t id)
 {
     xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
@@ -388,8 +548,13 @@ static size_t neighbours_for_web(mesh_web_neighbour_t *out, size_t capacity)
     for (size_t i = 0; i < MESH_NEIGHBOUR_LIMIT && count < capacity; ++i) {
         const mesh_neighbour_t *nb = &s_neighbours.entries[i];
         if (!nb->used || nb->missed >= MESH_NEIGHBOUR_MISSED_DOWN) continue;
-        out[count++] = (mesh_web_neighbour_t){ .node = nb->node, .rssi_dbm = nb->rssi_dbm,
+        mesh_web_neighbour_t row = { .node = nb->node, .rssi_dbm = nb->rssi_dbm,
             .bars = mesh_signal_bars(nb->rssi_dbm), .two_way = nb->two_way };
+        bool verified = false;
+        if (mesh_identity_user(&s_identity, nb->node, (uint32_t)(esp_timer_get_time() / 1000),
+                               &verified, row.user, sizeof row.user))
+            row.identity_verified = verified;
+        out[count++] = row;
     }
     xSemaphoreGive(s_neighbour_mutex);
     return count;
@@ -425,6 +590,105 @@ static void queue_hello(void)
     if (xQueueSend(s_tx_control_queue, &item, 0) != pdTRUE) ++s_tx_control_overflows;
 }
 
+/* Peers pin the first key they see per node; a later record signed with a
+ * different key is refused until an operator clears the pin. */
+static bool pin_read(uint16_t node, uint8_t out[MESH_CRYPTO_PUBKEY_SIZE])
+{
+    nvs_handle_t h = 0;
+    if (nvs_open("meshroom", NVS_READONLY, &h) != ESP_OK) return false;
+    char key[12]; snprintf(key, sizeof key, "pk%u", (unsigned)node);
+    size_t n = MESH_CRYPTO_PUBKEY_SIZE;
+    bool ok = nvs_get_blob(h, key, out, &n) == ESP_OK && n == MESH_CRYPTO_PUBKEY_SIZE;
+    nvs_close(h);
+    return ok;
+}
+static bool pin_write(uint16_t node, const uint8_t pub[MESH_CRYPTO_PUBKEY_SIZE])
+{
+    nvs_handle_t h = 0;
+    if (nvs_open("meshroom", NVS_READWRITE, &h) != ESP_OK) return false;
+    char key[12]; snprintf(key, sizeof key, "pk%u", (unsigned)node);
+    bool ok = nvs_set_blob(h, key, pub, MESH_CRYPTO_PUBKEY_SIZE) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+static bool pin_forget(uint16_t node)
+{
+    nvs_handle_t h = 0;
+    if (nvs_open("meshroom", NVS_READWRITE, &h) != ESP_OK) return false;
+    char key[12]; snprintf(key, sizeof key, "pk%u", (unsigned)node);
+    esp_err_t e = nvs_erase_key(h, key);
+    (void)nvs_commit(h);
+    nvs_close(h);
+    return e == ESP_OK;
+}
+
+static void identity_key_load(void)
+{
+    nvs_handle_t h = 0;
+    size_t n = sizeof s_id_priv;
+    bool stored = false;
+    if (nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK) {
+        stored = nvs_get_blob(h, "id_priv", s_id_priv, &n) == ESP_OK && n == sizeof s_id_priv;
+        if (!stored) {
+            for (size_t i = 0; i < sizeof s_id_priv; i += 4) {
+                uint32_t random = esp_random();
+                memcpy(s_id_priv + i, &random, 4);
+            }
+            stored = nvs_set_blob(h, "id_priv", s_id_priv, sizeof s_id_priv) == ESP_OK &&
+                     nvs_commit(h) == ESP_OK;
+        }
+        nvs_close(h);
+    }
+    s_id_ready = stored && mesh_crypto_identity_public(s_id_priv, s_id_pub);
+    if (!s_id_ready) {
+        printf("[IDENTITY] Signing key unavailable; records stay unsigned and are not addressable.\n");
+        return;
+    }
+    mesh_crypto_key_t head = { 0 };
+    memcpy(head.bytes, s_id_pub, sizeof head.bytes);
+    char fingerprint[9] = "????????";
+    (void)mesh_crypto_key_fingerprint(&head, fingerprint);
+    printf("[IDENTITY] Signing key %s%s\n", fingerprint, stored ? "" : " (newly generated)");
+}
+
+/* Announces one local account so peers can address user@node. One frame per
+ * account, broadcast one hop, priced from the control bucket. */
+static bool queue_identity(const char *user)
+{
+    uint8_t payload[MESH_V3_MAX_PAYLOAD], message[64], signature[MESH_CRYPTO_SIG_SIZE];
+    size_t payload_length = 0, message_length = 0;
+    uint32_t issued = (uint32_t)(esp_timer_get_time() / 1000000);
+    /* Without a signing key the record could never be pinned, so sending one
+     * would only add noise. */
+    if (!s_id_ready ||
+        !mesh_identity_signed_bytes(s_self_node, user, strlen(user), issued, message,
+                                    sizeof message, &message_length) ||
+        !mesh_crypto_identity_sign(s_id_priv, message, message_length, signature) ||
+        !mesh_v3_identity_encode_signed(s_self_node, user, issued, s_id_pub, signature, payload,
+                                        sizeof payload, &payload_length)) return false;
+    uint64_t seq = take_counter(&s_seq_block, "seq_next");
+    uint64_t nonce = seq ? take_counter(&s_nonce_block, "nonce_next") : 0;
+    if (!seq || !nonce) return false;
+    mesh_v3_frame_t frame = { .type = MESH_TYPE_IDENTITY, .flags = MESH_V3_FLAG_BROADCAST,
+        .destination_node = 0, .origin_node = s_self_node, .origin_seq = seq,
+        .origin_hop_limit = 1, .remaining_hops = 1, .tx_node = s_self_node,
+        .nonce_prefix = s_nonce_prefix, .nonce_counter = nonce,
+        .payload_length = (uint8_t)payload_length };
+    memcpy(frame.payload, payload, payload_length);
+    tx_item_t item = { .type = MESH_TYPE_IDENTITY };
+    size_t length = 0;
+    if (!mesh_node_seal(&s_key, &frame, item.bytes, sizeof item.bytes, &length)) return false;
+    item.length = (uint16_t)length;
+    return xQueueSend(s_tx_control_queue, &item, 0) == pdTRUE;
+}
+
+static void announce_identity(void)
+{
+    char names[MESH_WEB_ACCOUNTS_MAX][MESH_V3_MAX_TO_BYTES + 1];
+    unsigned count = mesh_web_enabled_accounts(names, MESH_WEB_ACCOUNTS_MAX);
+    for (unsigned i = 0; i < count; ++i) (void)queue_identity(names[i]);
+}
+
 static void mesh_on_ack(uint32_t origin_seq_low, uint16_t from)
 {
     char from_id[6]; node_string(from, from_id);
@@ -457,6 +721,49 @@ static bool enqueue_relay(mesh_v3_frame_t *frame, uint32_t delay_ms)
  * RECEIVED MESSAGE HANDLING
  * ============================================================ */
 
+static void deliver_message(uint16_t origin, uint16_t destination, mesh_data_view_t *message)
+{
+    char source[6], destination_id[6];
+    char name[MESH_V3_MAX_NAME_BYTES + 1], text[MESH_V3_MAX_TEXT_BYTES + 1];
+    node_string(origin, source);
+    if (destination) node_string(destination, destination_id);
+    else snprintf(destination_id, sizeof(destination_id), "%s", MESH_BROADCAST_ID);
+    memcpy(name, message->name, message->name_length); name[message->name_length] = 0;
+    memcpy(text, message->text, message->text_length); text[message->text_length] = 0;
+    char to[MESH_V3_MAX_TO_BYTES + 1] = "";
+    if (message->to && message->to_length) {
+        memcpy(to, message->to, message->to_length); to[message->to_length] = 0;
+    }
+    mesh_web_incoming(source, destination_id, to, name, text);
+}
+
+static bool hold_envelope(uint16_t node, const uint8_t *payload, size_t length)
+{
+    if (!mesh_hold_add(&s_hold, node, payload, length, (uint32_t)(esp_timer_get_time() / 1000)))
+        return false;
+    printf("[RX] Sealed message from node %u held; waiting for its identity record\n",
+           (unsigned)node);
+    return true;
+}
+
+/* The sender's pin just landed: the envelopes that were waiting on it open now. */
+static void release_held(uint16_t node)
+{
+    uint8_t payload[MESH_V3_MAX_PAYLOAD], plaintext[MESH_V3_MAX_PAYLOAD];
+    mesh_data_view_t message;
+    size_t length = 0;
+    while (mesh_hold_take(&s_hold, node, (uint32_t)(esp_timer_get_time() / 1000), payload,
+                          sizeof payload, &length)) {
+        if (open_sealed_dm(node, payload, length, &message, plaintext, sizeof plaintext) == DM_OPENED) {
+            deliver_message(node, s_self_node, &message);
+            printf("[RX] Delivered a held sealed message from node %u\n", (unsigned)node);
+        } else {
+            printf("[RX] Held sealed message from node %u still cannot be opened; dropped\n",
+                   (unsigned)node);
+        }
+    }
+}
+
 static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_dbm)
 {
     static uint32_t malformed_count, unauthenticated_count, replay_count, duplicate_count, accepted_count;
@@ -488,6 +795,21 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
         (void)mesh_neighbour_observe(&s_neighbours, frame.origin_node, rssi_dbm, 0,
                                      (uint32_t)(esp_timer_get_time() / 1000));
         xSemaphoreGive(s_neighbour_mutex);
+
+        /* A node that just spoke is reachable: hand it one queued message. */
+        uint8_t queued[MESH_V3_MAX_PAYLOAD];
+        size_t queued_length = 0;
+        if (mesh_outbox_pop(&s_outbox, frame.origin_node, queued, sizeof queued, &queued_length)) {
+            char queued_destination[6];
+            node_string(frame.origin_node, queued_destination);
+            if (!transmit_stored(queued_destination, queued, queued_length)) {
+                /* Keep it: the node may be out of airtime rather than gone. */
+                (void)mesh_outbox_add(&s_outbox, frame.origin_node, queued, queued_length);
+            }
+            s_waiting_retry = mesh_outbox_count(&s_outbox);
+            mesh_web_set_waiting_retry(s_waiting_retry);
+            outbox_save();
+        }
     }
 
     /* Another device answering to our node id shares our prefix and counter
@@ -506,6 +828,34 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
             if (mesh_v3_ack_decode(frame.payload, frame.payload_length, &origin_node, &origin_seq) &&
                 origin_node == s_self_node)
                 mesh_on_ack((uint32_t)origin_seq, frame.origin_node);
+        } else if (frame.type == MESH_TYPE_IDENTITY) {
+            mesh_identity_view_t identity;
+            if (mesh_v3_identity_decode(frame.payload, frame.payload_length, &identity)) {
+                char user[MESH_V3_MAX_TO_BYTES + 1];
+                memcpy(user, identity.user, identity.user_length); user[identity.user_length] = 0;
+                bool verified = false, pinned_now = false;
+                /* A record may only speak for the node that transmitted it. */
+                if (identity.node == frame.origin_node) {
+                    uint8_t message[64], pinned[MESH_CRYPTO_PUBKEY_SIZE];
+                    size_t message_length = 0;
+                    if (mesh_identity_signed_bytes(identity.node, user, identity.user_length,
+                            identity.issued, message, sizeof message, &message_length) &&
+                        mesh_crypto_identity_verify(identity.pubkey, message, message_length,
+                                                    identity.signature)) {
+                        if (!pin_read(identity.node, pinned)) pinned_now = verified = pin_write(identity.node, identity.pubkey);
+                        else if (memcmp(pinned, identity.pubkey, sizeof pinned) == 0) verified = true;
+                        else printf("[SECURITY] Node %u signed as a different key; record ignored (identity forget %u to re-pin)\n",
+                                    (unsigned)identity.node, (unsigned)identity.node);
+                    }
+                }
+                xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
+                (void)mesh_identity_observe(&s_identity, frame.origin_node, user,
+                    identity.user_length, verified, (uint32_t)(esp_timer_get_time() / 1000));
+                xSemaphoreGive(s_neighbour_mutex);
+                printf("[RX] Node %u serves account %s%s\n", (unsigned)frame.origin_node, user,
+                       verified ? "" : " (unverified)");
+                if (pinned_now) release_held(identity.node);
+            }
         } else if (frame.type == MESH_TYPE_HELLO) {
             /* Being listed in a neighbour's HELLO is what proves the link works
              * both ways; hearing its beacon alone only proves one direction. */
@@ -522,18 +872,24 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
             }
         } else {
             mesh_data_view_t message;
-            if (mesh_v3_payload_decode(frame.payload, frame.payload_length, &message)) {
-                char source[6], destination[6];
-                char name[MESH_V3_MAX_NAME_BYTES + 1], text[MESH_V3_MAX_TEXT_BYTES + 1];
-                node_string(frame.origin_node, source);
-                if (frame.destination_node) node_string(frame.destination_node, destination);
-                else snprintf(destination, sizeof(destination), "%s", MESH_BROADCAST_ID);
-                memcpy(name, message.name, message.name_length); name[message.name_length] = 0;
-                memcpy(text, message.text, message.text_length); text[message.text_length] = 0;
-                mesh_web_incoming(source, destination, name, text);
+            uint8_t plaintext[MESH_V3_MAX_PAYLOAD];
+            dm_open_result_t opened = DM_NOT_SEALED;
+            bool readable = mesh_v3_payload_decode(frame.payload, frame.payload_length, &message);
+            if (!readable) {
+                opened = open_sealed_dm(frame.origin_node, frame.payload, frame.payload_length,
+                                        &message, plaintext, sizeof plaintext);
+                readable = opened == DM_OPENED;
+            }
+            if (readable) {
+                deliver_message(frame.origin_node, frame.destination_node, &message);
                 if (((++accepted_count) & 63U) == 1U)
-                    printf("[RX] %u messages accepted; last from %u, RSSI %d dBm\n",
-                           (unsigned)accepted_count, (unsigned)frame.origin_node, rssi_dbm);
+                    printf("[RX] %u messages accepted; last from %u (%s), RSSI %d dBm\n",
+                           (unsigned)accepted_count, (unsigned)frame.origin_node,
+                           opened == DM_OPENED ? "sealed" : "clear", rssi_dbm);
+            } else if (opened != DM_UNOPENABLE ||
+                       !hold_envelope(frame.origin_node, frame.payload, frame.payload_length)) {
+                printf("[RX] Message from node %u dropped: %s\n", (unsigned)frame.origin_node,
+                       opened == DM_UNOPENABLE ? "sealed, could not be opened" : "unreadable payload");
             }
         }
     }
@@ -560,6 +916,11 @@ static void print_help(void)
     printf("storage clear-gap            Clear handled persistence-gap marker\n");
     printf("key set <64 hex>             Store a shared key, then reboot\n");
     printf("neighbours                   List nodes heard and their RSSI\n");
+    printf("identity                     Show the signing key in use\n");
+    printf("identity forget <node>       Drop a peer's pinned key so it re-pins\n");
+    printf("radio                        Show frequency and TX power\n");
+    printf("radio freq <hz>              Store a frequency, then reboot\n");
+    printf("radio power <dbm>            Store a TX power, then reboot\n");
     printf("send 2345 Hello there       Send a direct message\n");
     printf("send * Broadcast test        Broadcast a message\n");
     printf("\n");
@@ -602,6 +963,17 @@ static esp_err_t serial_uart_init(void)
     );
 }
 
+static bool radio_settings_store(const mesh_radio_settings_t *settings)
+{
+    nvs_handle_t h = 0;
+    if (nvs_open("meshroom", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_u32(h, "radio_freq", settings->frequency_hz) == ESP_OK &&
+              nvs_set_u8(h, "radio_power", settings->power_dbm) == ESP_OK &&
+              nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
 static void process_serial_line(char *line)
 {
     char verb[16] = {0};
@@ -641,6 +1013,68 @@ static void process_serial_line(char *line)
         return;
     }
 
+    if (strcasecmp(verb, "radio") == 0) {
+        mesh_radio_settings_t cfg;
+        if (!mesh_radio_settings(&cfg)) {
+            printf("[RADIO] Settings unavailable before the radio starts.\n");
+            return;
+        }
+        if (fields == 1) {
+            printf("[RADIO] Frequency %u Hz, power %u dBm, SF7/BW125 fixed.\n",
+                (unsigned)cfg.frequency_hz, (unsigned)cfg.power_dbm);
+            return;
+        }
+        char *end = NULL;
+        unsigned long value = fields >= 3 ? strtoul(text, &end, 10) : 0;
+        bool is_freq = strcasecmp(argument, "freq") == 0, is_power = strcasecmp(argument, "power") == 0;
+        if (!(is_freq || is_power) || !end || *end || value == 0 || value > 0xFFFFFFFFUL) {
+            printf("[RADIO] Use: radio freq <%u-%u> | radio power <%u-%u>.\n",
+                (unsigned)MESH_RADIO_FREQ_MIN, (unsigned)MESH_RADIO_FREQ_MAX,
+                MESH_RADIO_POWER_MIN, MESH_RADIO_POWER_MAX);
+            return;
+        }
+        mesh_radio_settings_t next = cfg;
+        if (is_freq) next.frequency_hz = (uint32_t)value;
+        else next.power_dbm = (uint8_t)value;
+        if (!mesh_radio_settings_valid(&next)) {
+            printf("[RADIO] Refused: frequency %u-%u Hz, power %u-%u dBm.\n",
+                (unsigned)MESH_RADIO_FREQ_MIN, (unsigned)MESH_RADIO_FREQ_MAX,
+                MESH_RADIO_POWER_MIN, MESH_RADIO_POWER_MAX);
+            return;
+        }
+        if (!radio_settings_store(&next)) {
+            printf("[RADIO] Store failed; keeping the current settings.\n");
+            return;
+        }
+        printf("[RADIO] Stored %u Hz / %u dBm. Reboot to apply.\n",
+            (unsigned)next.frequency_hz, (unsigned)next.power_dbm);
+        return;
+    }
+
+    if (strcasecmp(verb, "identity") == 0) {
+        if (fields >= 3 && strcasecmp(argument, "forget") == 0) {
+            unsigned long node = strtoul(text, NULL, 10);
+            if (node < 1 || node > 9999) {
+                printf("[IDENTITY] Use: identity forget <node 1-9999>.\n");
+                return;
+            }
+            if (pin_forget((uint16_t)node))
+                printf("[IDENTITY] Pin cleared; node %u re-pins on its next signed record.\n", (unsigned)node);
+            else
+                printf("[IDENTITY] No pin stored for node %u.\n", (unsigned)node);
+            return;
+        }
+        char fingerprint[9] = "????????";
+        if (s_id_ready) {
+            mesh_crypto_key_t head = { 0 };
+            memcpy(head.bytes, s_id_pub, sizeof head.bytes);
+            (void)mesh_crypto_key_fingerprint(&head, fingerprint);
+        }
+        printf("[IDENTITY] Signing key %s (%s).\n", fingerprint,
+               s_id_ready ? "ECDSA P-256, generated on this node" : "unsigned records only");
+        return;
+    }
+
     if (strcasecmp(verb, "key") == 0) {
         mesh_crypto_key_t key;
         if (fields >= 3 && strcasecmp(argument, "set") == 0 && key_from_hex(text, &key)) {
@@ -671,11 +1105,14 @@ static void process_serial_line(char *line)
     }
 
     if (strcasecmp(verb, "send") == 0) {
+        char destination[MESH_NODE_ID_LEN + 1] = {0}, to[MESH_V3_MAX_TO_BYTES + 1] = {0};
         bool valid_destination =
-            (strcmp(argument, "*") == 0) || valid_node_id(argument);
+            mesh_recipient_split(argument, destination, to) &&
+            ((strcmp(destination, "*") == 0) || valid_node_id(destination));
 
         if (fields < 3 || !valid_destination || text[0] == '\0') {
             printf("[ERROR] Use: send 2345 Your message\n");
+            printf("[ERROR] Or:  send alice@2345 Your message\n");
             printf("[ERROR] Or:  send * Broadcast message\n");
             return;
         }
@@ -687,9 +1124,9 @@ static void process_serial_line(char *line)
         }
 
         char display_name[MESH_MAX_NAME_BYTES+1];mesh_web_copy_name(display_name);
-        uint32_t handle=mesh_web_reserve_outbound(argument,text,display_name);
+        uint32_t handle=mesh_web_reserve_outbound(destination,to,text,display_name,NULL);
         if(handle==0||handle==UINT32_MAX||handle==UINT32_MAX-1){printf("[TX] Send rejected: local history or status capacity is full.\n");return;}
-        if (!mesh_send(argument, (const uint8_t *)text, strlen(text), handle, NULL, NULL)){
+        if (!mesh_send(destination, to, NULL, (const uint8_t *)text, strlen(text), handle, NULL, NULL)){
             mesh_web_cancel_outbound(handle);
             printf("[TX] Send rejected: check message size, pending slots, and queue capacity.\n");
         }else mesh_web_finalize_outbound(handle);
@@ -806,6 +1243,15 @@ static void mesh_expire_pending(void)
 
     for (size_t i = 0; i < count; ++i) {
         if (!expired[i].retry) {
+            if (expired[i].payload_length &&
+                mesh_outbox_add(&s_outbox, node_number(expired[i].destination), expired[i].payload,
+                                expired[i].payload_length)) {
+                s_waiting_retry = mesh_outbox_count(&s_outbox);
+                outbox_save();
+            } else {
+                printf("[OUTBOX] Queue full; message ID %u to %s dropped\n",
+                       (unsigned)expired[i].message_id, expired[i].destination);
+            }
             printf("[TX] Gave up on message ID %u to %s after %u attempts\n",
                    (unsigned)expired[i].message_id, expired[i].destination,
                    (unsigned)MESH_MAX_TX_ATTEMPTS);
@@ -864,6 +1310,7 @@ static void mesh_expire_pending(void)
     xSemaphoreGive(s_manager_mutex);
 
     /* Reported after the manager mutex: the web layer takes its own locks. */
+    mesh_web_set_waiting_retry(s_waiting_retry);
     for (size_t i = 0; i < failed_count; ++i) mesh_web_tx_result(failed_handles[i], false, false);
 }
 
@@ -935,7 +1382,9 @@ static void radio_task(void *arg)
                     printf("  Node ID:  %s\n", local_id);
                     printf("  Radio:    SX127x version 0x%02X\n",
                            mesh_radio()->version());
-                    printf("  Frequency: 433 MHz\n");
+                    mesh_radio_settings_t cfg;
+                    if (mesh_radio_settings(&cfg))
+                        printf("  Frequency: %u Hz, %u dBm\n", (unsigned)cfg.frequency_hz, (unsigned)cfg.power_dbm);
                     printf("  LoRa:     SF7 / BW125 / CR4/5\n");
                     printf("  RX mode:  continuous\n\n");
                     printf("  Drops:    data %u, control %u, ack %u, relay %u, ack-tx %u\n",
@@ -989,6 +1438,7 @@ static void radio_task(void *arg)
         uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
         if ((int32_t)(now_ms - hello_due_ms) >= 0) {
             queue_hello();
+            announce_identity();
             hello_due_ms = now_ms + mesh_hello_delay_ms(esp_random());
         }
 
@@ -1095,6 +1545,10 @@ void app_main(void)
     s_self_node=node_number(s_node_id);
     keys_load();
     mesh_neighbour_init(&s_neighbours);
+    mesh_identity_init(&s_identity);
+    mesh_hold_init(&s_hold);
+    identity_key_load();
+    outbox_load();
     size_t dedup_capacity=MESH_DEDUP_LIMIT;
     s_dedup_entries=heap_caps_malloc(dedup_capacity*sizeof(mesh_dedup_entry_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!s_dedup_entries){dedup_capacity=1024;s_dedup_entries=heap_caps_malloc(dedup_capacity*sizeof(mesh_dedup_entry_t),MALLOC_CAP_8BIT);}
@@ -1104,6 +1558,7 @@ void app_main(void)
     esp_err_t storage_result=mesh_storage_init(mesh_web_boot_id());
     if(storage_result!=ESP_OK)printf("[WARN] Persistent storage unavailable: %s; LoRa messaging remains enabled.\n",esp_err_to_name(storage_result));
     mesh_web_set_sender(mesh_send);
+    announce_identity();
     mesh_web_set_neighbours_source(neighbours_for_web);
     mesh_web_set_airtime_source(web_airtime_wait);
     /* shortcut: a fresh boot starts with no airtime credit, so the first message
@@ -1127,6 +1582,10 @@ void app_main(void)
     }
     xSemaphoreTake(s_radio_init_done, portMAX_DELAY);
     if (s_radio_init_result != ESP_OK) return;
+
+    /* The web UI shows the settings the radio actually applied. */
+    mesh_radio_settings_t radio_config;
+    if (mesh_radio_settings(&radio_config)) mesh_web_radio_config(&radio_config);
 
     BaseType_t cli_created = xTaskCreate(
         serial_cli_task,

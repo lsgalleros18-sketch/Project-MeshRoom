@@ -33,6 +33,20 @@ int main(void)
     assert(length<=MESH_STORAGE_RECORD_MAX&&line[length-1]=='\n');
     assert(mesh_storage_parse(line,length,&out,NULL,NULL,NULL));
 
+    /* A recipient is stored when there is one, and a record written before
+     * recipient addressing existed still parses (the field is optional). */
+    strcpy(in.recipient,"alice");
+    assert(mesh_storage_serialize(&in,2,3,4,line,sizeof(line),&length));
+    assert(mesh_storage_parse(line,length,&out,NULL,NULL,NULL)&&!strcmp(out.recipient,"alice"));
+    char *field=strstr(line,",\"to\":");assert(field);
+    char *close=strchr(field,'}');assert(close);
+    size_t head=(size_t)(field-line),tail=length-head-(size_t)(close-field);
+    memmove(field,close,tail);length=head+tail;
+    uint32_t legacy_crc=mesh_storage_crc32((const uint8_t *)line+9,length-10);
+    char crc_hex[9];snprintf(crc_hex,sizeof crc_hex,"%08X",(unsigned)legacy_crc);memcpy(line,crc_hex,8);
+    assert(mesh_storage_parse(line,length,&out,NULL,NULL,NULL)&&!out.recipient[0]);
+    strcpy(in.recipient,"");
+
     strcpy(in.text,"ok");assert(mesh_storage_serialize(&in,2,3,4,line,sizeof(line),&length));
     char *version=strstr(line,"\"v\":1");assert(version);version[4]='2';
     uint32_t crc=mesh_storage_crc32((const uint8_t *)line+9,length-10);

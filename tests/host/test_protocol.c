@@ -168,6 +168,76 @@ int main(void) {
     vf.type = MESH_TYPE_DATA; vf.destination_node = 10000;
     assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
 
+    /* Recipient addressing adds an optional tail, so payloads from a node that
+     * predates it still decode. */
+    uint8_t pl[MESH_V3_MAX_PAYLOAD]; size_t pn = 0; mesh_data_view_t dv;
+    assert(mesh_v3_payload_encode_to("Mesh", "hello", "alice", pl, sizeof pl, &pn));
+    assert(mesh_v3_payload_decode(pl, pn, &dv) && dv.to_length == 5 && !memcmp(dv.to, "alice", 5));
+    assert(mesh_v3_payload_encode_to("Mesh", "hello", NULL, pl, sizeof pl, &pn));
+    assert(mesh_v3_payload_decode(pl, pn, &dv) && dv.to == NULL && dv.to_length == 0);
+    assert(mesh_v3_payload_encode_to("Mesh", "hello", "01234567890123456789023", pl, sizeof pl, &pn));
+    assert(!mesh_v3_payload_encode_to("Mesh", "hello", "012345678901234567890234", pl, sizeof pl, &pn));
+
+    /* Only signed records exist: an unsigned claim could never be pinned. */
+    mesh_identity_view_t iv;
+    const uint8_t unsigned_record[7] = { 0, 5, 'a', 'l', 'i', 'c', 'e' };
+    assert(!mesh_v3_identity_decode(unsigned_record, sizeof unsigned_record, &iv));
+
+    /* A signed record binds node, account, issue time, public key and signature;
+     * the signed bytes cover all of them, so none can be swapped alone. */
+    uint8_t pub[MESH_IDENTITY_PUBKEY_SIZE], sig[MESH_IDENTITY_SIGNATURE_SIZE];
+    for (unsigned i = 0; i < sizeof pub; ++i) { pub[i] = (uint8_t)(i + 1); sig[i] = (uint8_t)(200 - i); }
+    assert(mesh_v3_identity_encode_signed(1234, "alice", 0xA1B2C3D4u, pub, sig, pl, sizeof pl, &pn));
+    assert(mesh_v3_identity_decode(pl, pn, &iv));
+    assert(iv.node == 1234 && iv.issued == 0xA1B2C3D4u && iv.user_length == 5 &&
+           !memcmp(iv.user, "alice", 5));
+    assert(iv.pubkey && !memcmp(iv.pubkey, pub, sizeof pub));
+    assert(iv.signature && !memcmp(iv.signature, sig, sizeof sig));
+    assert(!mesh_v3_identity_decode(pl, pn - 1, &iv));
+    assert(!mesh_v3_identity_encode_signed(0, "alice", 1, pub, sig, pl, sizeof pl, &pn));
+    assert(!mesh_v3_identity_encode_signed(1234, "", 1, pub, sig, pl, sizeof pl, &pn));
+    uint8_t signed_bytes[64]; size_t sbn = 0;
+    assert(mesh_identity_signed_bytes(1234, "alice", 5, 7, signed_bytes, sizeof signed_bytes, &sbn));
+    assert(sbn == strlen(MESH_IDENTITY_DOMAIN) + 2 + 1 + 5 + 4 &&
+           !memcmp(signed_bytes, MESH_IDENTITY_DOMAIN, strlen(MESH_IDENTITY_DOMAIN)));
+    assert(!mesh_identity_signed_bytes(1234, "alice", 5, 7, signed_bytes, 8, &sbn));
+
+    /* A sealed DM replaces the readable fields with marker, nonce and ciphertext,
+     * and a DATA frame carrying it still serialises and parses. */
+    uint8_t sealed_dm[MESH_V3_MAX_PAYLOAD], snonce[MESH_V3_NONCE_SIZE], body[40];
+    size_t sdn = 0, dsl = 0;
+    for (unsigned i = 0; i < sizeof snonce; ++i) snonce[i] = (uint8_t)(i + 5);
+    for (unsigned i = 0; i < sizeof body; ++i) body[i] = (uint8_t)(255 - i);
+    assert(mesh_v3_sealed_dm_encode(snonce, body, sizeof body, sealed_dm, sizeof sealed_dm, &sdn));
+    const uint8_t *dn = NULL, *ds = NULL;
+    assert(mesh_v3_sealed_dm_decode(sealed_dm, sdn, &dn, &ds, &dsl));
+    assert(dn && !memcmp(dn, snonce, sizeof snonce) && dsl == sizeof body && !memcmp(ds, body, dsl));
+    assert(!mesh_v3_sealed_dm_decode(sealed_dm, MESH_DM_SEALED_MIN - 1, &dn, &ds, &dsl));
+    sealed_dm[0] = 0;
+    assert(!mesh_v3_sealed_dm_decode(sealed_dm, sdn, &dn, &ds, &dsl));
+    sealed_dm[0] = MESH_DM_SEALED;
+    mesh_v3_frame_t sf = { .type = MESH_TYPE_DATA, .destination_node = 1234, .origin_node = 1,
+        .tx_node = 1, .origin_hop_limit = 2, .remaining_hops = 2, .origin_seq = 1,
+        .nonce_prefix = 1, .nonce_counter = 1, .payload_length = (uint8_t)sdn };
+    memset(sf.payload, 0, sizeof sf.payload);
+    memcpy(sf.payload, sealed_dm, sdn);
+    uint8_t sframe[300]; size_t sframe_len = 0;
+    assert(mesh_v3_frame_serialize(&sf, sframe, sizeof sframe, &sframe_len));
+    assert(mesh_v3_frame_parse(sframe, sframe_len, &vg) == MESH_V3_OK);
+    assert(!mesh_v3_identity_decode(pl, pn, NULL) && !mesh_v3_identity_decode(NULL, pn, &iv));
+
+    /* "user@node" splits into the node and the account; bare ids have no user. */
+    char rnode[MESH_NODE_ID_LEN + 1], ruser[MESH_V3_MAX_TO_BYTES + 1];
+    assert(mesh_recipient_split("alice@1234", rnode, ruser) && !strcmp(rnode, "1234") && !strcmp(ruser, "alice"));
+    assert(mesh_recipient_split("1234", rnode, ruser) && !strcmp(rnode, "1234") && !ruser[0]);
+    assert(mesh_recipient_split("*", rnode, ruser) && !strcmp(rnode, "*") && !ruser[0]);
+    assert(!mesh_recipient_split("alice@", rnode, ruser));
+    assert(!mesh_recipient_split("@1234", rnode, ruser));
+    assert(!mesh_recipient_split("alice@abc", rnode, ruser));
+    assert(!mesh_recipient_split("alice@0", rnode, ruser));
+    assert(!mesh_recipient_split("10000", rnode, ruser));
+    assert(!mesh_recipient_split(NULL, rnode, ruser));
+
     /* Nonce prefixes are derived from the node id: the id occupies the low
      * half, so two nodes cannot share one. */
     for (uint16_t id = 1; id < 10000; ++id)

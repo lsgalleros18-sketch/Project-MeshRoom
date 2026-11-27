@@ -16,10 +16,25 @@ static const mesh_radio_t s_unavailable = {
     .send = unavailable_send,
     .poll = unavailable_poll,
     .version = unavailable_version,
+    .settings = NULL,
 };
 
 static const mesh_radio_t *s_radio = &s_unavailable;
 
+bool mesh_radio_settings_valid(const mesh_radio_settings_t *settings)
+{
+    return settings != NULL &&
+           settings->frequency_hz >= MESH_RADIO_FREQ_MIN &&
+           settings->frequency_hz <= MESH_RADIO_FREQ_MAX &&
+           settings->power_dbm >= MESH_RADIO_POWER_MIN &&
+           settings->power_dbm <= MESH_RADIO_POWER_MAX;
+}
+
 void mesh_radio_use(const mesh_radio_t *radio) { s_radio = radio ? radio : &s_unavailable; }
 
 const mesh_radio_t *mesh_radio(void) { return s_radio; }
+
+bool mesh_radio_settings(mesh_radio_settings_t *out)
+{
+    return s_radio->settings ? s_radio->settings(out) : false;
+}

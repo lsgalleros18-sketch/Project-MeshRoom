@@ -196,6 +196,13 @@ static bool mock_poll(uint8_t *payload, size_t capacity, size_t *length, int *rs
 
 static uint8_t mock_version(void) { return 0x12; }
 
-static const mesh_radio_t s_mock_radio = { "mock", mock_init, mock_send, mock_poll, mock_version };
+static const mesh_radio_t s_mock_radio = {
+    .name = "mock",
+    .init = mock_init,
+    .send = mock_send,
+    .poll = mock_poll,
+    .version = mock_version,
+    .settings = NULL,
+};
 
 const mesh_radio_t *mock_bus_radio(void) { return &s_mock_radio; }
