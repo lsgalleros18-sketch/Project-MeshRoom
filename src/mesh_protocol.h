@@ -123,6 +123,7 @@ mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t length,
 #define MESH_V3_MAX_HOP_LIMIT 4
 #define MESH_V3_ACK_PAYLOAD_SIZE 10
 #define MESH_V3_FLAG_BROADCAST 0x01
+#define MESH_V3_FLAG_EPHEMERAL 0x02
 #define MESH_V3_OFF_VERSION 0
 #define MESH_V3_OFF_TYPE 1
 #define MESH_V3_OFF_FLAGS 2
@@ -174,11 +175,12 @@ bool mesh_v3_payload_encode_to(const char *name, const char *text, const char *t
 bool mesh_v3_identity_decode(const uint8_t *payload, size_t length,
                              mesh_identity_view_t *out);
 bool mesh_v3_sealed_dm_encode(const uint8_t nonce[MESH_V3_NONCE_SIZE],
-                              const uint8_t *sealed, size_t sealed_length,
-                              uint8_t *out, size_t capacity, size_t *out_length);
-bool mesh_v3_sealed_dm_decode(const uint8_t *payload, size_t length,
+                             const uint8_t *sealed, size_t sealed_length,
+                             uint8_t *out, size_t cap, size_t *out_len, uint8_t flags);
+bool mesh_v3_sealed_dm_decode(const uint8_t *payload, size_t n,
                               const uint8_t **nonce, const uint8_t **sealed,
-                              size_t *sealed_length);
+                              size_t *sealed_len, uint8_t flags);
+
 bool mesh_v3_identity_encode_signed(uint16_t node, const char *user, uint32_t issued,
                                     const uint8_t pubkey[MESH_IDENTITY_PUBKEY_SIZE],
                                     const uint8_t signature[MESH_IDENTITY_SIGNATURE_SIZE],

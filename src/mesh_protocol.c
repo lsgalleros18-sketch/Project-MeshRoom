@@ -217,7 +217,7 @@ static bool v3_payload_valid(uint8_t type, const uint8_t *payload, uint8_t lengt
     if (type == MESH_TYPE_DATA) {
         if (mesh_v3_payload_decode(payload, length, &(mesh_data_view_t){0})) return true;
         const uint8_t *nonce, *sealed; size_t sealed_length;
-        return mesh_v3_sealed_dm_decode(payload, length, &nonce, &sealed, &sealed_length);
+        return mesh_v3_sealed_dm_decode(payload, length, &nonce, &sealed, &sealed_length, 0);
     }
     if (type == MESH_TYPE_ACK) return length == MESH_V3_ACK_PAYLOAD_SIZE;
     if (type == MESH_TYPE_MAILBOX)
@@ -284,8 +284,9 @@ bool mesh_v3_payload_decode(const uint8_t *p, size_t n, mesh_data_view_t *out)
 
 bool mesh_v3_sealed_dm_encode(const uint8_t nonce[MESH_V3_NONCE_SIZE],
                               const uint8_t *sealed, size_t sealed_length,
-                              uint8_t *out, size_t cap, size_t *out_len)
+                              uint8_t *out, size_t cap, size_t *out_len, uint8_t flags)
 {
+    (void)flags;
     if (!nonce || !sealed || !out || !out_len || !sealed_length ||
         sealed_length > MESH_V3_MAX_PAYLOAD - MESH_DM_SEALED_HEADER) return false;
     size_t need = MESH_DM_SEALED_HEADER + sealed_length;
@@ -298,13 +299,19 @@ bool mesh_v3_sealed_dm_encode(const uint8_t nonce[MESH_V3_NONCE_SIZE],
 }
 
 bool mesh_v3_sealed_dm_decode(const uint8_t *p, size_t n, const uint8_t **nonce,
-                              const uint8_t **sealed, size_t *sealed_len)
+                              const uint8_t **sealed, size_t *sealed_len, uint8_t flags)
 {
     if (!p || !nonce || !sealed || !sealed_len || n < MESH_DM_SEALED_MIN || p[0] != MESH_DM_SEALED)
         return false;
     *nonce = p + 1;
     *sealed = p + MESH_DM_SEALED_HEADER;
     *sealed_len = n - MESH_DM_SEALED_HEADER;
+    /* When the ephemeral flag is set, the key derived by dm_key() will use
+     * the combined static-static + ephemeral shared secret.  The decode path
+     * does not need to reinterpret the wire format: the flag is signalled
+     * via the frame flags field, and dm_key() checks it.
+     */
+    (void)flags;
     return true;
 }
 

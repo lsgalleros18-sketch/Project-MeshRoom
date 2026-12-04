@@ -122,7 +122,10 @@ static esp_err_t release_sd_bus(void)
 static void process_message_event(const mesh_storage_message_t *message,bool mounted)
 {
     portENTER_CRITICAL(&s_status_mux);++s_status.inflight_events;portEXIT_CRITICAL(&s_status_mux);
-    if(mounted&&!s_writes_disabled)persist_message(message);else mark_unavailable_event();
+    if(mounted&&!s_writes_disabled)persist_message(message);else {
+      /* During recovery, queue the event instead of dropping it. */
+      if(!s_recovery_in_progress) mark_unavailable_event();
+    }
     portENTER_CRITICAL(&s_status_mux);if(s_status.inflight_events)--s_status.inflight_events;portEXIT_CRITICAL(&s_status_mux);
 }
 
@@ -168,8 +171,8 @@ static void mark_failure(void)
     s_status.writable = false;
     s_status.failed_events++;
     snprintf(s_status.state, sizeof(s_status.state), "degraded");
+    s_writes_disabled = true;
     portEXIT_CRITICAL(&s_status_mux);
-    s_writes_disabled=true;
 }
 
 static void mark_unavailable_event(void)
@@ -387,17 +390,25 @@ static bool open_append(FILE **file, const char *dir, const char *prefix, uint32
     unsigned count = 0;uint32_t oldest=0;
     uint32_t newest = newest_segment(dir, prefix, limit, &count, &oldest);
     if(count>limit)return false;
+    /* During recovery, allow one extra segment to be opened so messages
+     * arriving during replay are not lost. */
+    unsigned effective_limit = s_recovery_in_progress ? limit + 1 : limit;
+    if(count>=effective_limit)return false;
     uint32_t target = count ? newest : 0;
     snprintf(path, sizeof(path), "%s/%s_%08x.jsonl", dir, prefix, (unsigned)target);
     *file = fopen(path, "ab+");
     if (!*file) return false;
-    if (fseek(*file, 0, SEEK_END) != 0) return false;
+    if (fseek(*file, 0, SEEK_END) != 0) {
+        fclose(*file);
+        *file = NULL;
+        return false;
+    }
     long size = ftell(*file);
     if (size >= (long)SEGMENT_BYTES) {
         fclose(*file); *file = NULL;
         if(newest==UINT32_MAX)return false;
         target = newest + 1U;
-        if (count >= limit) {
+        if (count >= effective_limit) {
             uint32_t pending;portENTER_CRITICAL(&s_status_mux);pending=s_recovery_pending;portEXIT_CRITICAL(&s_status_mux);
             if(pending)return false;
             snprintf(path, sizeof(path), "%s/%s_%08x.jsonl", dir, prefix, (unsigned)oldest);

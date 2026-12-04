@@ -220,13 +220,13 @@ int main(void) {
     size_t sdn = 0, dsl = 0;
     for (unsigned i = 0; i < sizeof snonce; ++i) snonce[i] = (uint8_t)(i + 5);
     for (unsigned i = 0; i < sizeof body; ++i) body[i] = (uint8_t)(255 - i);
-    assert(mesh_v3_sealed_dm_encode(snonce, body, sizeof body, sealed_dm, sizeof sealed_dm, &sdn));
+    assert(mesh_v3_sealed_dm_encode(snonce, body, sizeof body, sealed_dm, sizeof sealed_dm, &sdn, 0));
     const uint8_t *dn = NULL, *ds = NULL;
-    assert(mesh_v3_sealed_dm_decode(sealed_dm, sdn, &dn, &ds, &dsl));
+    assert(mesh_v3_sealed_dm_decode(sealed_dm, sdn, &dn, &ds, &dsl, 0));
     assert(dn && !memcmp(dn, snonce, sizeof snonce) && dsl == sizeof body && !memcmp(ds, body, dsl));
-    assert(!mesh_v3_sealed_dm_decode(sealed_dm, MESH_DM_SEALED_MIN - 1, &dn, &ds, &dsl));
+    assert(!mesh_v3_sealed_dm_decode(sealed_dm, MESH_DM_SEALED_MIN - 1, &dn, &ds, &dsl, 0));
     sealed_dm[0] = 0;
-    assert(!mesh_v3_sealed_dm_decode(sealed_dm, sdn, &dn, &ds, &dsl));
+    assert(!mesh_v3_sealed_dm_decode(sealed_dm, sdn, &dn, &ds, &dsl, 0));
     sealed_dm[0] = MESH_DM_SEALED;
     mesh_v3_frame_t sf = { .type = MESH_TYPE_DATA, .destination_node = 1234, .origin_node = 1,
         .tx_node = 1, .origin_hop_limit = 2, .remaining_hops = 2, .origin_seq = 1,

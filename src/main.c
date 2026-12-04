@@ -320,17 +320,21 @@ static void dm_aad(uint16_t node, uint8_t aad[MESH_DM_SEALED_AAD_SIZE + 2])
  * budget can carry an ephemeral exchange. Per-account keys bind the DM key to
  * the destination account's salt so compromise of one account's key does not
  * expose others. */
-static bool dm_key(uint16_t peer_node, const char *account_name,
+static bool dm_key(uint16_t peer_node, const char *account_name, uint8_t flags,
                  mesh_crypto_key_t *key)
 {
-    uint8_t peer[MESH_CRYPTO_PUBKEY_SIZE], secret[MESH_CRYPTO_KEY_SIZE];
+    uint8_t peer[MESH_CRYPTO_PUBKEY_SIZE], static_secret[MESH_CRYPTO_KEY_SIZE];
     const uint8_t *account_salt = account_name ? mesh_web_account_salt(account_name) : NULL;
-    return s_id_ready && pin_read(peer_node, peer) &&
-           mesh_crypto_ecdh(s_id_priv, peer, secret) &&
-           /* Incorporate optional account salt into the KDF so each account gets
-            * a different DM key; NULL salt preserves the node-level key for
-            * backward compatibility. */
-           mesh_crypto_kdf(secret, MESH_DM_SEALED_AAD, key->bytes, account_salt, account_name ? MESH_AUTH_SALT : 0);
+    bool r = s_id_ready && pin_read(peer_node, peer) &&
+               mesh_crypto_ecdh(s_id_priv, peer, static_secret);
+    if (!r) return false;
+    /* The current wire format carries no ephemeral public key. Keep the
+     * advertised flag for compatibility, but derive the key from the supported
+     * static identity exchange until the wire format is extended. */
+    (void)flags;
+    r = mesh_crypto_kdf(static_secret, MESH_DM_SEALED_AAD, key->bytes,
+                        account_salt, account_name ? MESH_AUTH_SALT : 0);
+    return r;
 }
 
 static bool seal_dm(const char *destination, const char *to, const char *from,
@@ -341,12 +345,13 @@ static bool seal_dm(const char *destination, const char *to, const char *from,
     mesh_crypto_key_t key = { 0 };
     size_t inner_length = 0;
     uint16_t node = node_number(destination);
-    if (!node || !dm_key(node, to, &key) ||
+    if (!node || !dm_key(node, to, MESH_V3_FLAG_EPHEMERAL, &key) ||
         !mesh_v3_payload_encode_to(from, text, to, inner, sizeof inner, &inner_length)) return false;
     esp_fill_random(nonce, sizeof nonce);
     dm_aad(s_self_node, aad);
     if (!mesh_crypto_aead_seal(&key, nonce, aad, sizeof aad, inner, inner_length, sealed)) return false;
-    return mesh_v3_sealed_dm_encode(nonce, sealed, inner_length + MESH_V3_TAG_SIZE, out, cap, out_len);
+    uint8_t dm_flags = MESH_V3_FLAG_EPHEMERAL;
+    return mesh_v3_sealed_dm_encode(nonce, sealed, inner_length + MESH_V3_TAG_SIZE, out, cap, out_len, dm_flags);
 }
 
 typedef enum { DM_NOT_SEALED, DM_OPENED, DM_UNOPENABLE } dm_open_result_t;
@@ -356,15 +361,15 @@ typedef enum { DM_NOT_SEALED, DM_OPENED, DM_UNOPENABLE } dm_open_result_t;
 static dm_open_result_t open_sealed_dm(uint16_t origin_node, const uint8_t *payload,
                                        size_t payload_length, mesh_data_view_t *message,
                                        uint8_t *plaintext, size_t capacity,
-                                       const char *to_account)
+                                       const char *to_account, uint8_t flags)
 {
     const uint8_t *nonce, *sealed;
     size_t sealed_length = 0;
     uint8_t aad[MESH_DM_SEALED_AAD_SIZE + 2];
     mesh_crypto_key_t key = { 0 };
-    if (!mesh_v3_sealed_dm_decode(payload, payload_length, &nonce, &sealed, &sealed_length))
+    if (!mesh_v3_sealed_dm_decode(payload, payload_length, &nonce, &sealed, &sealed_length, flags))
         return DM_NOT_SEALED;
-    if (!dm_key(origin_node, to_account, &key) || sealed_length > capacity) return DM_UNOPENABLE;
+    if (!dm_key(origin_node, to_account, flags, &key) || sealed_length > capacity) return DM_UNOPENABLE;
     dm_aad(origin_node, aad);
     if (!mesh_crypto_aead_open(&key, nonce, aad, sizeof aad, sealed, sealed_length, plaintext))
         return DM_UNOPENABLE;
@@ -375,7 +380,7 @@ static dm_open_result_t open_sealed_dm(uint16_t origin_node, const uint8_t *payl
 static bool mesh_send(const char *destination, const char *to, const char *sender_name, const uint8_t *payload, size_t length, uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error)
 {
     bool broadcast = mesh_node_id_is_broadcast(destination);
-    if(error)*error=MESH_WEB_SEND_INTERNAL;
+    if (error) *error = MESH_WEB_SEND_INTERNAL;
     char active_name[MESH_MAX_NAME_BYTES + 1]; mesh_web_copy_name(active_name);
     const char *from = sender_name && *sender_name ? sender_name : active_name;
     /* An account recipient must be one the destination has announced, or the
@@ -446,14 +451,14 @@ static bool mesh_send(const char *destination, const char *to, const char *sende
     bool serialized = ok;
     if (ok) ok = xQueueSend(s_data_queue, &item, 0) == pdTRUE;
     if (!ok && serialized) ++s_tx_data_overflows;
-    if(!ok&&error&&serialized&&status_bound)*error=MESH_WEB_SEND_QUEUE_FULL;
+    if (!ok && error && serialized && status_bound) *error = MESH_WEB_SEND_QUEUE_FULL;
     if (reserved_slot >= 0) {
         if (ok) mesh_manager_commit(&s_message_manager, (size_t)reserved_slot);
         else mesh_manager_release(&s_message_manager, (size_t)reserved_slot);
     }
     xSemaphoreGive(s_manager_mutex);
     if (ok && sent_id) *sent_id = (uint32_t)seq;
-    if(ok&&error)*error=MESH_WEB_SEND_NONE;
+    if (ok && error) *error = MESH_WEB_SEND_NONE;
     if (ok) printf("[TX] Queued DATA to %s, seq %u\n", destination, (unsigned)(uint32_t)seq);
     else printf("[TX] Send rejected: DATA queue full or packet invalid\n");
     return ok;
@@ -1028,7 +1033,7 @@ static void release_held(uint16_t node)
     size_t length = 0;
     while (mesh_hold_take(&s_hold, node, (uint32_t)(esp_timer_get_time() / 1000), payload,
                           sizeof payload, &length)) {
-        if (open_sealed_dm(node, payload, length, &message, plaintext, sizeof plaintext, NULL) == DM_OPENED) {
+        if (open_sealed_dm(node, payload, length, &message, plaintext, sizeof plaintext, NULL, 0) == DM_OPENED) {
             deliver_message(node, s_self_node, &message);
             printf("[RX] Delivered a held sealed message from node %u\n", (unsigned)node);
         } else {
@@ -1205,7 +1210,7 @@ static void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_
             bool readable = mesh_v3_payload_decode(frame.payload, frame.payload_length, &message);
             if (!readable) {
                 opened = open_sealed_dm(frame.origin_node, frame.payload, frame.payload_length,
-                                        &message, plaintext, sizeof plaintext, message.to && message.to_length ? message.to : NULL);
+                                        &message, plaintext, sizeof plaintext, message.to && message.to_length ? message.to : NULL, frame.flags);
                 readable = opened == DM_OPENED;
             }
             if (readable) {

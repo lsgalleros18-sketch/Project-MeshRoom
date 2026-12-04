@@ -1,0 +1,17 @@
+{
+  "name": "browser",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest",
+    "playwright": "^1.65.2"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  },
+  "scripts": {
+    "test": "bun test",
+    "preview": "bun preview.mjs",
+    "install-browser": "bun node_modules/playwright/cli.js install chromium"
+  }
+}

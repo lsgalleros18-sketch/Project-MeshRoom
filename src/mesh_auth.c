@@ -363,11 +363,13 @@ mesh_auth_result_t mesh_auth_login(mesh_auth_t *auth, const char *name, const ui
         if (!auth->waiting[i].used && slot == MESH_AUTH_WAIT_MAX) slot = i;
     }
     if (slot == MESH_AUTH_WAIT_MAX) return MESH_AUTH_FULL;
-    auth->waiting[slot].used = true;
-    auth->waiting[slot].since_ms = now_ms;
+    if (!auth->waiting[slot].used) auth->waiting[slot].since_ms = now_ms;
     snprintf(auth->waiting[slot].user, sizeof auth->waiting[slot].user, "%s", name);
-    for (unsigned i = 0; i < MESH_AUTH_WAIT_MAX; ++i)
-        if (auth->waiting[i].used && (int32_t)(auth->waiting[i].since_ms - auth->waiting[slot].since_ms) <= 0) ++position;
+    auth->waiting[slot].used = true;
+    for (unsigned i = 0; i < MESH_AUTH_WAIT_MAX; ++i) {
+        if (!auth->waiting[i].used) continue;
+        if ((int32_t)(auth->waiting[i].since_ms - auth->waiting[slot].since_ms) <= 0) ++position;
+    }
     if (queue_position) *queue_position = position;
     return MESH_AUTH_QUEUED;
 }
