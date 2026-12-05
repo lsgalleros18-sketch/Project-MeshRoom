@@ -65,7 +65,7 @@ void app_main(void)
     if(web_result!=ESP_OK){printf("[FATAL] Web and identity startup failed: %s\n",esp_err_to_name(web_result));return;}
     reset_button_task_start();
     if(boot_state!=MESH_BOOT_CONFIGURED){
-        printf("[SETUP] Radio remains disabled. Join Project Meshroom - Setup and open http://192.168.4.1\n");
+        printf("[SETUP] Radio disabled. AP: MeshRoom at 192.168.4.1. Join and configure this node.\n");
         return;
     }
 
@@ -87,6 +87,31 @@ void app_main(void)
     mesh_web_set_receipt_source(mailbox_receipt);
     mesh_web_set_airtime_source(web_airtime_wait);
     mesh_radio_use(mesh_radio_sx1278());
+
+    // Validate node ID uniqueness after boot:
+    // Neighbors may have been heard by radio task; check once here.
+    {
+        uint16_t my_id = node_number(s_node_id);
+        xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
+        bool conflict = false;
+        int16_t conflict_rssi = 0;
+        uint32_t conflict_age_s = 0;
+        for (size_t i = 0; i < MESH_NEIGHBOUR_LIMIT; i++) {
+            if (s_neighbours.entries[i].used && s_neighbours.entries[i].node != 0) {
+                if (s_neighbours.entries[i].node == my_id) {
+                    conflict = true;
+                    conflict_rssi = s_neighbours.entries[i].rssi_dbm;
+                    uint32_t now_ms = esp_timer_get_time() / 1000;
+                    uint32_t heard_age_s = now_ms - s_neighbours.entries[i].last_heard_ms / 1000;
+                    conflict_age_s = heard_age_s > 0 ? heard_age_s : 1;
+                    ESP_LOGW(TAG, "Node ID %s conflicts with neighbor node %u (RSSI %ddBm, heard %.1fs ago); keeping original ID",
+                             s_node_id, s_neighbours.entries[i].node, conflict_rssi, conflict_age_s);
+                    break;
+                }
+            }
+        }
+        xSemaphoreGive(s_neighbour_mutex);
+    }
 
     if (!radio_task_start()) return;
     cli_task_start();

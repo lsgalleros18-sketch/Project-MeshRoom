@@ -1912,7 +1912,7 @@ void app_main(void)
     if(web_result!=ESP_OK){printf("[FATAL] Web and identity startup failed: %s\n",esp_err_to_name(web_result));return;}
     if(xTaskCreate(reset_button_task,"mesh_reset_button",3072,NULL,4,NULL)!=pdPASS)printf("[WARN] Hardware factory-reset button monitor unavailable.\n");
     if(boot_state!=MESH_BOOT_CONFIGURED){
-        printf("[SETUP] Radio remains disabled. Join Project Meshroom - Setup and open http://192.168.4.1\n");
+        printf("[SETUP] Radio disabled. AP: MeshRoom at 192.168.4.1. Join and configure this node.\n");
         return;
     }
     s_self_node=node_number(s_node_id);

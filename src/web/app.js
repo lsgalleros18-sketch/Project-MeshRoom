@@ -49,9 +49,14 @@ const $ = s => document.querySelector(s);
       list.replaceChildren();
       const b = document.createElement('div');
       b.className = 'chat-row' + (selected === '*' ? ' active' : '');
-      b.textContent = 'Broadcast';
+      b.textContent = 'MeshRoom';
       b.onclick = () => select('*');
       list.append(b);
+      const local = document.createElement('div');
+      local.className = 'chat-row' + (selected === 'local' ? ' active' : '');
+      local.textContent = 'Local Room';
+      local.onclick = () => select('local');
+      list.append(local);
       for (const id of [...peers]) {
         const p = document.createElement('div');
         p.className = 'chat-row' + (selected === id ? ' active' : '');
@@ -111,6 +116,7 @@ const $ = s => document.querySelector(s);
     }
 
     function inConversation(m) {
+      if (selected === 'local') return m.local === true;
       if (selected === '*') return m.broadcast === true || (m.broadcast === undefined && m.destination === '*');
       if (selected.includes('@')) {
         const at = selected.lastIndexOf('@'), user = selected.slice(0, at), node = selected.slice(at + 1);
@@ -122,6 +128,16 @@ const $ = s => document.querySelector(s);
 
     function isBroadcast(m) {
       return m.broadcast === true || (m.broadcast === undefined && m.destination === '*');
+    }
+
+    function localRecords() {
+      try { return JSON.parse(localStorage.getItem('meshroom-local-room') || '[]'); }
+      catch (_) { return []; }
+    }
+
+    function saveLocalRecord(item) {
+      const rows = localRecords(); rows.push(item);
+      localStorage.setItem('meshroom-local-room', JSON.stringify(rows.slice(-100)));
     }
 
     function updateByteCounterStyle() {
@@ -203,6 +219,22 @@ const $ = s => document.querySelector(s);
     /* The waiting page keeps the credentials the modal collected, so a retry
      * never re-posts the account and never asks the user to type again. */
     let waitUser = '', waitPass = '', waitTimer = 0, waitBusy = false;
+
+    function showSetup(state) {
+      const screen = $('#setup-screen');
+      if (state.setup_state !== 'unconfigured') { screen.hidden = true; return; }
+      screen.hidden = false;
+      if (!$('#setup-node-id').value) $('#setup-node-id').value = state.suggested_node_id || '';
+      $('#setup-form').onsubmit = async e => {
+        e.preventDefault();
+        const note = $('#setup-note');
+        const node_id = $('#setup-node-id').value.trim(), display_name = $('#setup-display-name').value.trim();
+        if (!/^[0-9]{1,4}$/.test(node_id) || Number(node_id) < 1 || Number(node_id) > 9999 || !display_name) { note.textContent = 'Enter a node ID from 1 to 9999 and a node name.'; return; }
+        note.textContent = 'Saving setup…';
+        try { await api('/api/setup', { node_id, display_name }); note.textContent = 'Saved. Restarting…'; setTimeout(() => location.reload(), 1800); }
+        catch (err) { note.textContent = err.message || 'Setup could not be saved.'; }
+      };
+    }
 
     function authNote(text) { $('#auth-note').textContent = text; }
     function openAuth() {
@@ -357,10 +389,12 @@ const $ = s => document.querySelector(s);
       }
       try {
         state = await api('/api/state');
+        showSetup(state);
         auth = await api('/api/auth'); renderAuth();
         let batch = await api('/api/messages?since=' + lastSeq);
         if (batch.reset || boot !== state.boot_id) { records.clear(); lastSeq = 0; boot = state.boot_id; batch = await api('/api/messages?since=0'); }
         for (const item of batch.messages) records.set(item.outgoing ? 'out:' + item.handle : 'in:' + item.seq, item);
+        for (const item of localRecords()) records.set('local:' + item.seq, item);
         lastSeq = Math.max(lastSeq, batch.sequence);
         while (batch.more) { batch = await api('/api/messages?since=' + lastSeq); for (const item of batch.messages) records.set(item.outgoing ? 'out:' + item.handle : 'in:' + item.seq, item); lastSeq = Math.max(lastSeq, batch.sequence); }
         headerName.textContent = 'Node ' + state.node_id + ' / ' + (state.display_name || '');
@@ -388,6 +422,14 @@ const $ = s => document.querySelector(s);
       if (!text.trim()) { error.textContent = 'Enter a message first'; return; }
       if (new TextEncoder().encode(text).length > (state.max_message_bytes || 120)) { error.textContent = 'Message exceeds ' + (state.max_message_bytes || 120) + ' bytes'; return; }
       sending = true; countBytes();
+      if (selected === 'local') {
+        const seq = Date.now();
+        const item = { seq, local: true, outgoing: true, source: state.node_id, name: 'You', text, status: 'Local', time_ms: seq };
+        saveLocalRecord(item); records.set('local:' + seq, item);
+        msgInput.value = ''; drafts.set(selected, ''); error.textContent = '';
+        renderMessages(true); sending = false; countBytes();
+        return;
+      }
       if (location.protocol === 'file:') {
         const seq = ++lastSeq;
         records.set('preview:' + seq, { seq, id: seq, handle: seq, source: state.node_id, destination: selected,

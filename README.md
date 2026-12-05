@@ -41,9 +41,10 @@ python src/web/build_asset.py
 
 ## First boot
 
-The node starts the `Project Meshroom - Setup` AP at `192.168.4.1`. The setup
-wizard stores Node ID (1-9999) and Display Name in NVS, then reboots. A
-configured node advertises `Project Meshroom - <node id>` as an open AP: no
+The node starts the `MeshRoom` AP at `192.168.4.1`. On first boot it shows a
+dedicated setup screen that stores the unique Node ID (1-9999) and Display Name
+in NVS, then reboots. A configured node continues advertising the same
+`MeshRoom` AP name: no
 passphrase, so anyone in range can join and use the chat.
 
 To factory reset, hold BOOT (GPIO0) for 5 seconds: the RGB LED starts its

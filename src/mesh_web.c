@@ -292,6 +292,9 @@ static esp_err_t setup_handler(httpd_req_t *r)
     if(!setup_allowed)return send_json(r,409,"{\"error\":\"setup_locked\"}");
     char body[MAX_BODY+1],new_id[5],new_name[MESH_MAX_NAME_BYTES+1];int got=receive_body(r,body);if(got<0)return send_json(r,400,"{\"error\":\"request_too_large_or_empty\"}");
     if(!json_field(body,(size_t)got,"node_id",new_id,sizeof(new_id))||!json_field(body,(size_t)got,"display_name",new_name,sizeof(new_name))||!mesh_node_id_numeric_valid(new_id))return send_json(r,400,"{\"error\":\"invalid_node_id_or_display_name\"}");
+    /* Setup runs with LoRa disabled, so the routing table cannot prove global
+     * uniqueness here; keep the existing 1-9999 contract until a startup
+     * discovery handshake can safely reserve an ID. */
     trim_name(new_name);
     if(mesh_name_reserved(new_name,strlen(new_name)))return send_json(r,400,"{\"error\":\"reserved_name\"}");
     if(!name_valid(new_name,strlen(new_name)))return send_json(r,400,"{\"error\":\"invalid_node_id_or_display_name\"}");
@@ -319,11 +322,13 @@ static void factory_reset_task(void *unused)
     if(e==ESP_ERR_NOT_SUPPORTED)ESP_LOGW(TAG,"factory reset: SD unavailable; card contents were not cleared");
     else if(e!=ESP_OK){ESP_LOGE(TAG,"factory reset SD cleanup failed: %s",esp_err_to_name(e));xSemaphoreTake(s_storage_lock,portMAX_DELAY);snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"failed");s_factory_reset_pending=false;xSemaphoreGive(s_storage_lock);vTaskDelete(NULL);}
     e=nvs_flash_erase();
+    if(e==ESP_OK)e=nvs_flash_init();
+    if(e==ESP_OK){nvs_handle_t verify=0;uint8_t complete=0;esp_err_t ve=nvs_open(NVS_NS,NVS_READONLY,&verify);if(ve==ESP_OK){ve=nvs_get_u8(verify,"setup_complete",&complete);nvs_close(verify);if(ve!=ESP_ERR_NVS_NOT_FOUND||complete!=0)e=ESP_ERR_INVALID_STATE;}else if(ve!=ESP_ERR_NVS_NOT_FOUND)e=ve;}
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
     if(e==ESP_OK){s_boot_state=MESH_BOOT_UNCONFIGURED;memset(s_node_id,0,sizeof(s_node_id));memset(s_name,0,sizeof(s_name));snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"done");}
     else{snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"failed");s_factory_reset_pending=false;}
     xSemaphoreGive(s_storage_lock);
-    if(e!=ESP_OK){ESP_LOGE(TAG,"factory reset NVS erase failed: %s",esp_err_to_name(e));vTaskDelete(NULL);}
+    if(e!=ESP_OK){ESP_LOGE(TAG,"factory reset NVS erase/verify failed: %s",esp_err_to_name(e));vTaskDelete(NULL);}
     ESP_LOGW(TAG,"factory reset complete; restarting in setup mode");
     vTaskDelay(pdMS_TO_TICKS(150));
     esp_restart();
@@ -965,7 +970,7 @@ static void dns_task(void *unused)
 static esp_err_t web_start(void)
 {
     static const httpd_uri_t uris[]={{.uri="/",.method=HTTP_GET,.handler=index_handler},{.uri="/generate_204",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/hotspot-detect.html",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/connecttest.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/ncsi.txt",.method=HTTP_GET,.handler=captive_check_handler},{.uri="/api/state",.method=HTTP_GET,.handler=state_handler},{.uri="/api/neighbours",.method=HTTP_GET,.handler=neighbours_handler},{.uri="/api/messages",.method=HTTP_GET,.handler=messages_handler},{.uri="/api/send",.method=HTTP_POST,.handler=send_handler},{.uri="/api/setup",.method=HTTP_POST,.handler=setup_handler},{.uri="/api/name",.method=HTTP_POST,.handler=name_handler},{.uri="/api/storage/test",.method=HTTP_GET,.handler=storage_test_status_handler},{.uri="/api/storage/test",.method=HTTP_POST,.handler=storage_test_start_handler},{.uri="/api/logs",.method=HTTP_GET,.handler=logs_handler},{.uri="/api/auth",.method=HTTP_GET,.handler=auth_state_handler},{.uri="/api/login/challenge",.method=HTTP_GET,.handler=login_challenge_handler},{.uri="/api/login",.method=HTTP_POST,.handler=login_handler},{.uri="/api/logout",.method=HTTP_POST,.handler=logout_handler},{.uri="/api/users",.method=HTTP_POST,.handler=users_handler},{.uri="/api/users",.method=HTTP_GET,.handler=users_list_handler},{.uri="/api/users/remove",.method=HTTP_POST,.handler=users_remove_handler},{.uri="/api/users/password",.method=HTTP_POST,.handler=users_password_handler},{.uri="/api/auth/cap",.method=HTTP_POST,.handler=auth_cap_handler},{.uri="/api/users/enable",.method=HTTP_POST,.handler=users_enable_handler},{.uri="/api/users/role",.method=HTTP_POST,.handler=users_role_handler},{.uri="/api/users/display",.method=HTTP_POST,.handler=users_display_handler},{.uri="/api/radio",.method=HTTP_GET,.handler=radio_handler},{.uri="/api/users/registration",.method=HTTP_POST,.handler=registration_handler},{.uri="/api/auth/register",.method=HTTP_POST,.handler=register_handler},{.uri="/api/history/clear",.method=HTTP_POST,.handler=history_clear_handler}};
-    httpd_config_t c=HTTPD_DEFAULT_CONFIG(); c.max_open_sockets=7; c.max_uri_handlers=sizeof(uris)/sizeof(uris[0]); c.lru_purge_enable=true; c.stack_size=9216;
+    httpd_config_t c=HTTPD_DEFAULT_CONFIG(); c.max_open_sockets=7; c.max_uri_handlers=sizeof(uris)/sizeof(uris[0]); c.lru_purge_enable=true; c.stack_size=16384;
     esp_err_t e=httpd_start(&s_server,&c); if(e!=ESP_OK)return e;
     for(size_t i=0;i<sizeof(uris)/sizeof(uris[0]);++i)if((e=httpd_register_uri_handler(s_server,&uris[i]))!=ESP_OK){ESP_LOGE(TAG,"URI registration failed for %s: %s",uris[i].uri,esp_err_to_name(e));httpd_stop(s_server);s_server=NULL;return e;}
     return ESP_OK;
@@ -993,7 +998,7 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
     esp_netif_init(); if(esp_event_loop_create_default()!=ESP_OK)return ESP_FAIL; s_ap_netif=esp_netif_create_default_wifi_ap();if(!s_ap_netif)return ESP_FAIL;
     if(s_boot_state!=MESH_BOOT_CONFIGURED){uint8_t offer_dns=1;esp_err_t dns_option=esp_netif_dhcps_option(s_ap_netif,ESP_NETIF_OP_SET,ESP_NETIF_DOMAIN_NAME_SERVER,&offer_dns,sizeof(offer_dns));if(dns_option!=ESP_OK)ESP_LOGW(TAG,"could not offer AP DNS address: %s",esp_err_to_name(dns_option));}
     wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();if((e=esp_wifi_init(&cfg))!=ESP_OK)return e;
-    wifi_config_t ap={0}; const char *ssid="Project Meshroom - Setup"; if(s_boot_state==MESH_BOOT_CONFIGURED){snprintf(s_ssid,sizeof(s_ssid),"Project Meshroom - %s",s_node_id);ssid=s_ssid;} else snprintf(s_ssid,sizeof(s_ssid),"Project Meshroom - Setup");
+    wifi_config_t ap={0}; const char *ssid="MeshRoom"; snprintf(s_ssid,sizeof(s_ssid),"MeshRoom");
     if(strlen(ssid)>32)return ESP_ERR_INVALID_SIZE;
     memcpy(ap.ap.ssid,ssid,strlen(ssid));ap.ap.ssid_len=(uint8_t)strlen(ssid);ap.ap.max_connection=MAX_CLIENTS;
     /* Open AP on purpose: the public chat is joinable by anyone in range, so

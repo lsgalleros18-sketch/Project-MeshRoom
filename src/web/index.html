@@ -9,6 +9,20 @@
 
 </head>
 <body>
+  <div class="setup-screen" id="setup-screen" hidden>
+    <div class="setup-card">
+      <div class="setup-mark">MR</div>
+      <h1>Set up MeshRoom</h1>
+      <p class="auth-note">This node is starting for the first time. Choose its unique routing ID and a name for this node.</p>
+      <form id="setup-form">
+        <label class="auth-field">Node ID<input id="setup-node-id" inputmode="numeric" pattern="[0-9]{1,4}" maxlength="4" required /></label>
+        <small class="byte-hint">The ID is used for routing and must be unique in the mesh.</small>
+        <label class="auth-field">Node name<input id="setup-display-name" maxlength="20" required /></label>
+        <p class="setup-note" id="setup-note"></p>
+        <button class="name-save" type="submit">Continue setup</button>
+      </form>
+    </div>
+  </div>
   <div class="app-shell">
     <div class="sidebar" id="sidebar">
       <div class="sidebar-header">
