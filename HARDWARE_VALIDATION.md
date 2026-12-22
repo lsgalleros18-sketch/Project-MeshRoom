@@ -61,11 +61,12 @@ image matches `partitions.csv` before running these checks.
 
 ### 3. Physical reset and LED
 
-1. Hold BOOT for about 4 seconds. Observe the red/amber/green sequence after
-   the 3-second presence threshold, release before 5 seconds, and confirm the
-   node does not factory-reset.
-2. Hold BOOT for at least 5 seconds, then release. Confirm reset starts on
-   release, the device restarts in setup mode, and LittleFS history is cleared.
+1. Hold BOOT for about 4 seconds. Observe that the LED stays off, release
+   before 5 seconds, and confirm the node does not factory-reset. A 3-second
+   hold opens the first-admin claim window for 2 minutes after release.
+2. Hold BOOT for at least 5 seconds. Observe the LED turn green at 5 seconds,
+   then release. Confirm reset starts on release, the device restarts in setup
+   mode, and LittleFS history is cleared.
 
 ### 4. Flash and memory stability
 
