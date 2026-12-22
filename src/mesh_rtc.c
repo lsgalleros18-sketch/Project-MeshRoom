@@ -1,0 +1,52 @@
+#include "mesh_rtc.h"
+
+#include "driver/i2c_master.h"
+#include "esp_log.h"
+
+#define MESH_RTC_SDA_GPIO 8
+#define MESH_RTC_SCL_GPIO 9
+#define MESH_RTC_ADDRESS 0x68
+#define MESH_RTC_TIMEOUT_MS 100
+
+static const char *TAG = "mesh_rtc";
+static i2c_master_bus_handle_t s_bus;
+static i2c_master_dev_handle_t s_device;
+static bool s_probed;
+static bool s_present;
+
+bool mesh_rtc_read(uint32_t *epoch)
+{
+    if (!epoch) return false;
+    if (!s_probed) {
+        s_probed = true;
+        i2c_master_bus_config_t bus = {
+            .i2c_port = I2C_NUM_0,
+            .sda_io_num = MESH_RTC_SDA_GPIO,
+            .scl_io_num = MESH_RTC_SCL_GPIO,
+            .clk_source = I2C_CLK_SRC_DEFAULT,
+            .glitch_ignore_cnt = 7,
+            .flags.enable_internal_pullup = true,
+        };
+        if (i2c_new_master_bus(&bus, &s_bus) != ESP_OK) {
+            ESP_LOGW(TAG, "I2C bus unavailable; time stays phone-provided");
+            return false;
+        }
+        i2c_device_config_t device = {
+            .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+            .device_address = MESH_RTC_ADDRESS,
+            .scl_speed_hz = 100000,
+        };
+        if (i2c_master_bus_add_device(s_bus, &device, &s_device) != ESP_OK) return false;
+        s_present = i2c_master_probe(s_bus, MESH_RTC_ADDRESS, MESH_RTC_TIMEOUT_MS) == ESP_OK;
+        if (!s_present) ESP_LOGI(TAG, "no DS3231 at 0x%02X; time stays phone-provided", MESH_RTC_ADDRESS);
+    }
+    if (!s_present) return false;
+    uint8_t reg = 0, regs[7];
+    if (i2c_master_transmit(s_device, &reg, 1, MESH_RTC_TIMEOUT_MS) != ESP_OK) return false;
+    if (i2c_master_receive(s_device, regs, sizeof regs, MESH_RTC_TIMEOUT_MS) != ESP_OK) return false;
+    if (!mesh_rtc_epoch_from_regs(regs, epoch)) {
+        ESP_LOGW(TAG, "DS3231 returned an invalid date; ignored");
+        return false;
+    }
+    return true;
+}

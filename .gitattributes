@@ -1,0 +1,3 @@
+# A few tracked files are CRLF while most are LF; without this, editing one of
+# them makes `git diff --check` report every added line as trailing whitespace.
+* whitespace=cr-at-eol
