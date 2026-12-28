@@ -275,11 +275,11 @@ bool mesh_auth_provisioned(const mesh_auth_t *auth)
 void mesh_auth_new_challenge(mesh_auth_t *auth, const char *name,
                              const uint8_t random[MESH_AUTH_CHALLENGE], uint32_t now_ms)
 {
-    if (!auth || !random || !name_ok(name) || !mesh_auth_find(auth, name)) return;
-    memcpy(auth->challenge, random, MESH_AUTH_CHALLENGE);
-    snprintf(auth->challenge_user, sizeof auth->challenge_user, "%s", name);
-    auth->challenge_ms = now_ms;
-    auth->challenge_live = true;
+    mesh_auth_user_t *user = name_ok(name) ? mesh_auth_find(auth, name) : NULL;
+    if (!random || !user) return;
+    memcpy(user->challenge, random, MESH_AUTH_CHALLENGE);
+    user->challenge_ms = now_ms;
+    user->challenge_live = true;
 }
 
 unsigned mesh_auth_sessions_in_use(const mesh_auth_t *auth)
@@ -300,8 +300,11 @@ void mesh_auth_purge(mesh_auth_t *auth, uint32_t now_ms)
     for (unsigned i = 0; i < MESH_AUTH_WAIT_MAX; ++i)
         if (auth->waiting[i].used && (uint32_t)(now_ms - auth->waiting[i].since_ms) >= MESH_AUTH_WAIT_MS)
             memset(&auth->waiting[i], 0, sizeof auth->waiting[i]);
-    if (auth->challenge_live && (uint32_t)(now_ms - auth->challenge_ms) >= MESH_AUTH_CHALLENGE_MS)
-        auth->challenge_live = false;
+    for (unsigned i = 0; i < MESH_AUTH_MAX_USERS; ++i) {
+        mesh_auth_user_t *u = &auth->users[i];
+        if (u->challenge_live && (uint32_t)(now_ms - u->challenge_ms) >= MESH_AUTH_CHALLENGE_MS)
+            u->challenge_live = false;
+    }
 }
 
 static void wait_drop(mesh_auth_t *auth, const char *name)
@@ -331,10 +334,10 @@ mesh_auth_result_t mesh_auth_login(mesh_auth_t *auth, const char *name, const ui
     if (!user) return MESH_AUTH_BAD;
     if (!user->enabled) return MESH_AUTH_BAD;
     if (user->lock_until && (int32_t)(now_ms - user->lock_until) < 0) return MESH_AUTH_LOCKED;
-    if (!auth->challenge_live || strcmp(auth->challenge_user, name) != 0) return MESH_AUTH_NO_CHALLENGE;
-    auth->challenge_live = false;
+    if (!user->challenge_live) return MESH_AUTH_NO_CHALLENGE;
+    user->challenge_live = false;
     uint8_t expected[32];
-    mesh_auth_proof(user->verifier, auth->challenge, expected);
+    mesh_auth_proof(user->verifier, user->challenge, expected);
     if (memcmp(expected, proof, sizeof expected) != 0) {
         if (++user->fails >= MESH_AUTH_FAIL_MAX) {
             user->fails = 0;

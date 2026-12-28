@@ -11,20 +11,16 @@
 #include "mesh_web.h"
 #include "nvs.h"
 
-/* shortcut: one build-time shared key until provisioning exists (Phase 3),
- * replaced by key material entered once by the operator. */
-static const uint8_t s_dev_key[MESH_CRYPTO_KEY_SIZE] = {
-    0x4d,0x65,0x73,0x68,0x52,0x6f,0x6f,0x6d,0x20,0x64,0x65,0x76,0x20,0x6b,0x65,0x79,
-    0x20,0x6e,0x6f,0x74,0x20,0x61,0x20,0x73,0x65,0x63,0x72,0x65,0x74,0x21,0x21,0x21
-};
-
 /* This node's signing key. shortcut: stored in plaintext NVS, the same
  * protection the shared mesh key already has; wrap it once NVS encryption or
  * per-node provisioning exists. */
 static uint8_t s_id_priv[MESH_CRYPTO_ID_KEY_SIZE], s_id_pub[MESH_CRYPTO_PUBKEY_SIZE];
 static bool s_id_ready;
 
-void keys_load(void)
+/* False when no key is stored: the radio must then stay off, because a shared
+ * build-time key is not a secret and any copy of the firmware could read every
+ * frame on the air. */
+bool keys_load(void)
 {
     nvs_handle_t h;
     bool stored = false;
@@ -38,21 +34,19 @@ void keys_load(void)
      * nothing could check it. */
     s_nonce_prefix = mesh_nonce_prefix(s_self_node);
     if (!stored) {
-        memcpy(s_key.bytes, s_dev_key, sizeof s_dev_key);
-        printf("[CRYPTO] No stored key; using the build-time development key.\n");
-    } else {
-        printf("[CRYPTO] Using stored key\n");
+        printf("[CRYPTO] No stored key; radio stays off.\n");
+        return false;
     }
-    /* Fingerprint the key actually in use, not the empty buffer read above. */
+    printf("[CRYPTO] Using stored key\n");
     char fingerprint[9];
     if (mesh_crypto_key_fingerprint(&s_key, fingerprint)) {
-        printf("[CRYPTO] Key fingerprint %s%s\n", fingerprint,
-               stored ? "" : " (development key)");
+        printf("[CRYPTO] Key fingerprint %s\n", fingerprint);
         mesh_web_set_key_fingerprint(fingerprint);
     } else {
         printf("[CRYPTO] Key fingerprint unavailable\n");
     }
     printf("[CRYPTO] Nonce prefix %08x (derived from node id)\n", (unsigned)s_nonce_prefix);
+    return true;
 }
 
 static int hex_nibble(char c)

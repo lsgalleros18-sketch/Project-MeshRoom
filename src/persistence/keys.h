@@ -7,7 +7,8 @@
 
 #include "mesh_crypto.h"
 
-void keys_load(void);
+/* False when no key is stored; the caller must then keep the radio off. */
+bool keys_load(void);
 bool key_from_hex(const char *hex, mesh_crypto_key_t *out);
 /* Stores the key and reboots so no task ever seals with a half-written key. */
 bool keys_store_and_restart(const mesh_crypto_key_t *key);

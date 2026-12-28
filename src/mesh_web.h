@@ -30,9 +30,6 @@ void mesh_web_set_neighbours_source(mesh_web_neighbours_t source);
 typedef uint32_t (*mesh_web_airtime_t)(uint32_t airtime_ms);
 void mesh_web_set_airtime_source(mesh_web_airtime_t source);
 esp_err_t mesh_web_factory_reset_physical(void);
-/* Called once when the BOOT hold passes 3 s: opens the first-admin claim for a
- * short window, since a node with no accounts cannot authenticate the claim. */
-void mesh_web_physical_presence(void);
 typedef enum {MESH_WEB_SEND_NONE,MESH_WEB_SEND_PENDING_FULL,MESH_WEB_SEND_QUEUE_FULL,MESH_WEB_SEND_INTERNAL,MESH_WEB_SEND_UNKNOWN_RECIPIENT} mesh_web_send_error_t;
 /* `name` is the signed-in account's display name, or NULL/empty to send under
  * the node's own name; `to` names the account on the destination node, or is

@@ -31,10 +31,9 @@ static void reset_button_task(void *unused)
     mesh_reset_t reset;mesh_reset_init(&reset);
     for(;;){
         /* Timing lives in mesh_reset_step so a bounce restarts the hold and the
-         * 3 s/5 s thresholds cannot drift from the host-tested version. */
+         * 5 s threshold cannot drift from the host-tested version. */
         mesh_reset_events_t ev=mesh_reset_step(&reset,gpio_get_level(GPIO_NUM_0)==0,
                                                (uint64_t)esp_timer_get_time());
-        if(ev.presence)mesh_web_physical_presence();
         if(ev.led_changed){
             if(ev.led==MESH_RESET_LED_RED)onboard_rgb(led,encoder,255,0,0);
             else if(ev.led==MESH_RESET_LED_AMBER)onboard_rgb(led,encoder,255,100,0);

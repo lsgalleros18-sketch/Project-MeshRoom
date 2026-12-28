@@ -41,6 +41,11 @@ typedef struct {
     uint8_t verifier[MESH_AUTH_VERIFIER];
     uint8_t fails;
     uint32_t lock_until;
+    /* One challenge slot per account: two users who ask for a challenge in the
+     * same minute no longer cancel each other's login. */
+    uint8_t challenge[MESH_AUTH_CHALLENGE];
+    uint32_t challenge_ms;
+    bool challenge_live;
 } mesh_auth_user_t;
 
 typedef struct {
@@ -55,10 +60,6 @@ typedef struct {
     mesh_auth_user_t users[MESH_AUTH_MAX_USERS];
     mesh_auth_session_t sessions[MESH_AUTH_MAX_SESSIONS];
     unsigned cap;
-    uint8_t challenge[MESH_AUTH_CHALLENGE];
-    char challenge_user[MESH_AUTH_NAME];
-    uint32_t challenge_ms;
-    bool challenge_live;
     struct {
         bool used;
         char user[MESH_AUTH_NAME];

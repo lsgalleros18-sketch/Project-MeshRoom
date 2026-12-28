@@ -53,8 +53,6 @@ static void print_help(void)
     printf("id 1234                      (Configured identity is read-only)\n");
     printf("status                       Show radio/node status\n");
     printf("storage clear-gap            Clear handled persistence-gap marker\n");
-    printf("history backup               Copy sealed history to the SD card\n");
-    printf("history restore              Import sealed history from the SD card\n");
     printf("key set <64 hex>             Store a shared key, then reboot\n");
     printf("neighbours                   List nodes heard and their RSSI\n");
     printf("identity                     Show the signing key in use\n");
@@ -205,24 +203,6 @@ static void process_serial_line(char *line)
             printf("[STORAGE] Persistence gap marker cleared.\n");
         else
             printf("[STORAGE] Gap clear failed; ensure the gap was handled and storage is healthy.\n");
-        return;
-    }
-
-    if (strcasecmp(verb, "history") == 0) {
-        uint32_t records = 0;
-        if (fields == 2 && strcasecmp(argument, "backup") == 0) {
-            if (mesh_storage_backup(&records, 30000) == ESP_OK)
-                printf("[HISTORY] %u encrypted records copied to the SD card.\n", (unsigned)records);
-            else
-                printf("[HISTORY] Backup failed; a mounted card and a healthy history store are required.\n");
-        } else if (fields == 2 && strcasecmp(argument, "restore") == 0) {
-            if (mesh_storage_restore(&records, 30000) == ESP_OK)
-                printf("[HISTORY] %u encrypted records restored.\n", (unsigned)records);
-            else
-                printf("[HISTORY] Restore failed; a mounted card and a healthy history store are required.\n");
-        } else {
-            printf("[HISTORY] Use: history backup | history restore.\n");
-        }
         return;
     }
 

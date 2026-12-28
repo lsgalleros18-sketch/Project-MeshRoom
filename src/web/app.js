@@ -240,7 +240,7 @@ const $ = s => document.querySelector(s);
     function openAuth() {
       $('#auth-title').textContent = auth.provisioned ? 'Admin sign in' : 'Create admin account';
       $('#auth-submit').textContent = auth.provisioned ? 'Sign in' : 'Create account';
-      authNote(auth.provisioned ? 'Chat stays open to everyone. This session is only for admin actions.' : 'First run: hold BOOT on the node for 3 seconds (release before 5) first, then create the account. The password is hashed here and never sent.');
+      authNote(auth.provisioned ? 'Chat stays open to everyone. This session is only for admin actions.' : 'First run: create the admin account. The password is hashed here and never sent.');
       $('#auth-modal').hidden = false;
       $('#auth-user').focus();
     }
@@ -362,7 +362,6 @@ const $ = s => document.querySelector(s);
       } catch (e) {
         if (e.message === 'login_queue_full') { startWaiting(user, password, 0); return; }
         authNote(e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.'
-          : e.message === 'physical_presence_required' ? 'Hold BOOT on the node for 3 seconds (release before 5), then create the account again.'
           : e.message === 'user_exists' ? 'That account already exists; sign in instead.'
           : e.message === 'invalid_credentials' ? 'Wrong user or password.'
           : 'Sign-in failed: ' + (e.message || 'unknown error'));
@@ -534,7 +533,8 @@ const $ = s => document.querySelector(s);
         if (!rows.users.length) list.textContent = 'No accounts yet';
         const radio = await api('/api/radio');
         $('#radio-info').textContent = 'Radio ' + (radio.frequency_hz / 1000000).toFixed(3) + ' MHz, ' + radio.power_dbm +
-          ' dBm, SF' + radio.spreading_factor + '/BW' + radio.bandwidth_khz + ' kHz · key ' + radio.key_fingerprint;
+          ' dBm, SF' + radio.spreading_factor + '/BW' + radio.bandwidth_khz + ' kHz · key ' +
+          (radio.key_fingerprint || 'none (radio off)');
       } catch (e) { list.textContent = 'unavailable'; }
     }
 

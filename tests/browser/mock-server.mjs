@@ -17,7 +17,6 @@ const ERRORS = {
   invalid_credentials: 401,
   locked: 423,
   unknown_user: 404,
-  physical_presence_required: 403,
   registration_closed: 403,
   user_exists: 409,
   login_queue_full: 409,
@@ -61,7 +60,6 @@ export async function startMock(overrides = {}) {
     read_receipts: true,
     last_read: [],
     neighbours_error: false,
-    presence_required: false,
     ...overrides,
   };
 
@@ -145,7 +143,7 @@ export async function startMock(overrides = {}) {
           addMessage({ text: body.text || 'node restarted' });
         }
         for (const key of ['send_error', 'login_error', 'login_position', 'neighbours_error',
-          'presence_required', 'provisioned', 'registration_open', 'signed_in', 'admin']) {
+          'provisioned', 'registration_open', 'signed_in', 'admin']) {
           if (key in body) state[key] = body[key];
         }
         return json({ ok: true });
@@ -286,7 +284,6 @@ export async function startMock(overrides = {}) {
 
       if (path === '/api/users' && request.method === 'POST') {
         const body = await request.json();
-        if (state.presence_required) return fail('physical_presence_required');
         if (state.users.some((u) => u.user === body.user)) return fail('user_exists');
         state.users.push({ user: body.user, admin: true, enabled: true, display: '' });
         state.provisioned = true;

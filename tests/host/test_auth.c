@@ -121,6 +121,13 @@ int main(void)
     mesh_auth_new_challenge(&auth, "admin", random, 1000);
     mesh_auth_proof(verifier, random, proof);
     assert(mesh_auth_login(&auth, "ghost", proof, token, 1000, &pos) == MESH_AUTH_BAD);
+    /* Each account keeps its own challenge: asking as bob must not cancel the
+     * login admin already started. */
+    mesh_auth_new_challenge(&auth, "bob", random, 1000);
+    assert(mesh_auth_login(&auth, "admin", proof, token, 1000, &pos) == MESH_AUTH_OK);
+    mesh_auth_logout(&auth, "09090909090909090909090909090909");
+    /* No challenge for a user who never asked: a live challenge for another
+     * account is not accepted. */
     mesh_auth_new_challenge(&auth, "bob", random, 1000);
     assert(mesh_auth_login(&auth, "admin", proof, token, 1000, &pos) == MESH_AUTH_NO_CHALLENGE);
 

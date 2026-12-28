@@ -77,7 +77,16 @@ void app_main(void)
     }
 
     s_self_node=node_number(s_node_id);
-    keys_load();
+    if (!keys_load()) {
+        /* A shared build-time key would put every frame on the air in a form
+         * any copy of this firmware can read, so no key means no radio. */
+        printf("[SETUP] Radio disabled: no stored key. AP: MeshRoom at 192.168.4.1.\n");
+        printf("[SETUP] Set one on the console: key set <64 hex>\n");
+        mesh_display_init();
+        mesh_display_status("NO KEY", "KEY SET <64 HEX>", "ON THE CONSOLE", "RADIO OFF");
+        cli_task_start();
+        return;
+    }
     counter_store_load();
     identity_key_load();
     outbox_load();

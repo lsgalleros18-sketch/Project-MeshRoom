@@ -2,10 +2,8 @@
  * BOOT-hold state machine, kept free of GPIO and LED code so a host test can
  * drive it with a simulated button and clock.
  *
- * A hold past 3 s proves someone is at the node and opens the first-admin claim
- * once; releasing past 5 s starts a factory reset. The LED colour cycles only
- * while the hold is past 3 s, and the reset is decided on release, exactly as
- * the task loop did before this module existed.
+ * The LED turns green at 5 s, and releasing at or after 5 s starts a factory
+ * reset. A shorter hold does nothing.
  */
 #ifndef MESH_RESET_H
 #define MESH_RESET_H
@@ -13,7 +11,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define MESH_RESET_PRESENCE_US 3000000ULL
 #define MESH_RESET_FACTORY_US 5000000ULL
 #define MESH_RESET_LED_STEP_US 350000ULL
 
@@ -26,13 +23,11 @@ typedef enum {
 
 typedef struct {
     bool pressed;
-    bool presence_fired;
     uint64_t pressed_at_us;
     int last_color; /* -1 before the first colour of a hold */
 } mesh_reset_t;
 
 typedef struct {
-    bool presence;      /* 3 s threshold crossed on this step */
     bool factory_reset; /* released at or after 5 s */
     bool led_changed;
     mesh_reset_led_t led;

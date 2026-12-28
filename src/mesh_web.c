@@ -52,8 +52,6 @@ static uint32_t s_time_epoch;
 static uint64_t s_time_base_us;
 static bool s_factory_reset_pending;
 static char s_factory_reset_state[12]="idle";
-/* When the BOOT hold opened the first-admin claim window (0 = closed). */
-static uint32_t s_presence_until_ms;
 typedef struct {bool used,visible,outgoing,broadcast,recovered,read;uint32_t id,handle,seq,origin_boot_id;uint64_t time_ms;char source[5],destination[5],name[MESH_MAX_NAME_BYTES+1],text[MESH_MAX_PAYLOAD];char status[24];char to[MESH_V3_MAX_TO_BYTES+1],owner[MESH_AUTH_NAME];} history_record_t;
 typedef enum {STATUS_QUEUED,STATUS_AWAITING,STATUS_SENT,STATUS_DELIVERED,STATUS_FAILED} outbound_state_t;
 typedef struct {bool used,broadcast;uint32_t handle,id;outbound_state_t state;} outbound_status_t;
@@ -84,6 +82,7 @@ static mesh_rl_t s_ratelimit;
 static mesh_rl_t s_name_ratelimit;
 static uint32_t peer_station(httpd_req_t *r);
 static bool auth_admin(httpd_req_t *r,char user[MESH_AUTH_NAME]);
+static bool auth_cookie(httpd_req_t *r,char token[MESH_AUTH_TOKEN_CHARS+1]);
 static portMUX_TYPE s_status_mux=portMUX_INITIALIZER_UNLOCKED;
 
 static bool submit_history_record(const history_record_t *m)
@@ -272,6 +271,10 @@ static esp_err_t state_handler(httpd_req_t *r)
         if(!json_append_string(json,sizeof(json),&u,name))return ESP_ERR_NO_MEM;
         strcat(json+u,",\"key_fingerprint\":");u+=strlen(",\"key_fingerprint\":");
         if(!json_append_string(json,sizeof(json),&u,fingerprint))return ESP_ERR_NO_MEM;
+        /* No fingerprint means no stored key, so the radio was not started. */
+        n=snprintf(json+u,sizeof(json)-u,",\"key_stored\":%s",fingerprint[0]?"true":"false");
+        if(n<0||(size_t)n>=sizeof(json)-u)return ESP_ERR_NO_MEM;
+        u+=(size_t)n;
         strcat(json+u,",\"ssid\":");u+=strlen(",\"ssid\":");
         if(!json_append_string(json,sizeof(json),&u,s_ssid))return ESP_ERR_NO_MEM;
         strcat(json+u,",\"ap\":\"Running\",\"stations\":");u+=strlen(",\"ap\":\"Running\",\"stations\":");
@@ -279,7 +282,7 @@ static esp_err_t state_handler(httpd_req_t *r)
         size_t history_used=0,awaiting=0,pending_used=0;xSemaphoreTake(s_storage_lock,portMAX_DELAY);for(size_t i=0;i<HISTORY_CAPACITY;++i)if(s_history[i].used){++history_used;if(strcmp(s_history[i].status,"Sent, awaiting confirmation")==0)++awaiting;}xSemaphoreGive(s_storage_lock);
         portENTER_CRITICAL(&s_status_mux);for(size_t i=0;i<STATUS_CAPACITY;++i)if(s_outbound[i].used&&s_outbound[i].id&&!s_outbound[i].broadcast&&(s_outbound[i].state==STATUS_QUEUED||s_outbound[i].state==STATUS_AWAITING))++pending_used;portEXIT_CRITICAL(&s_status_mux);
         n=snprintf(json+u,sizeof(json)-u,",\"radio_version\":%u,\"max_message_bytes\":%u,\"max_name_bytes\":%u,\"boot_id\":%u,\"history_capacity\":%u,\"history_used\":%u,\"awaiting_confirmation\":%u,\"pending_used\":%u,\"pending_capacity\":%u,\"dropped_incoming_events\":%u,\"dropped_status_events\":%u,\"history_drops\":%u,\"web_polling\":\"%s\",\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s,\"queued_events\":%u,\"inflight_events\":%u,\"persisted_events\":%u,\"failed_events\":%u,\"waiting_retry\":%u,\"queue_persist_failed\":%s,\"mailbox_held\":%u,\"outbox_stale\":%u,\"outbox_stale_hours\":%u,\"read_receipts\":%s}}",(unsigned)radio_version,(unsigned)mesh_max_message_bytes(strlen(name)),(unsigned)MESH_V3_MAX_NAME_BYTES,(unsigned)s_boot_id,HISTORY_CAPACITY,(unsigned)history_used,(unsigned)awaiting,(unsigned)pending_used,MESH_PENDING_CAPACITY,(unsigned)s_dropped_incoming,(unsigned)s_dropped_status,(unsigned)s_history_drops,((uint32_t)(esp_timer_get_time()/1000000)-s_last_poll_s<10)?"Connected":"Reconnecting",storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false",(unsigned)storage.queued_events,(unsigned)storage.inflight_events,(unsigned)storage.persisted_events,(unsigned)storage.failed_events,(unsigned)s_waiting_retry,s_queue_persist_failed?"true":"false",(unsigned)s_mailbox_held,(unsigned)s_outbox_stale,(unsigned)s_outbox_stale_hours,s_read_receipts?"true":"false");if(n<0||(size_t)n>=sizeof(json)-u)return ESP_ERR_NO_MEM;
-    }else n=snprintf(json,sizeof(json),"{\"setup_state\":\"%s\",\"project_name\":\"Project Meshroom\",\"ssid\":\"%s\",\"ap\":\"Running\",\"stations\":%u,\"radio\":\"Not started (setup required)\",\"suggested_node_id\":%u,\"boot_id\":%u,\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s}}",s_boot_state==MESH_BOOT_STORAGE_ERROR?"storage_error":"unconfigured",s_ssid,count,(unsigned)(esp_random()%9999U+1U),(unsigned)s_boot_id,storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false");
+    }else n=snprintf(json,sizeof(json),"{\"setup_state\":\"%s\",\"project_name\":\"Project Meshroom\",\"ssid\":\"%s\",\"ap\":\"Running\",\"stations\":%u,\"radio\":\"Not started (setup required)\",\"key_stored\":false,\"suggested_node_id\":%u,\"boot_id\":%u,\"storage\":{\"state\":\"%s\",\"mounted\":%s,\"writable\":%s,\"free_bytes\":%llu,\"dropped_message_events\":%u,\"dropped_diag_events\":%u,\"write_errors\":%u,\"recovered_count\":%u,\"recovered_skipped\":%u,\"persistence_gap\":%s}}",s_boot_state==MESH_BOOT_STORAGE_ERROR?"storage_error":"unconfigured",s_ssid,count,(unsigned)(esp_random()%9999U+1U),(unsigned)s_boot_id,storage.state,storage.mounted?"true":"false",storage.writable?"true":"false",(unsigned long long)storage.free_bytes,(unsigned)storage.dropped_message_events,(unsigned)storage.dropped_diag_events,(unsigned)storage.write_errors,(unsigned)storage.recovered_count,(unsigned)storage.recovered_skipped,storage.persistence_gap?"true":"false");
     if(n<0||(size_t)n>=sizeof(json))return ESP_ERR_NO_MEM;
     char reset_state[sizeof(s_factory_reset_state)];xSemaphoreTake(s_storage_lock,portMAX_DELAY);snprintf(reset_state,sizeof(reset_state),"%s",s_factory_reset_state);xSemaphoreGive(s_storage_lock);
     size_t used=strlen(json);n=snprintf(json+used-1,sizeof(json)-used+1,",\"factory_reset\":\"%s\"}",reset_state);if(n<0||(size_t)n>=sizeof(json)-used+1)return ESP_ERR_NO_MEM;
@@ -326,15 +329,16 @@ static void factory_reset_task(void *unused)
     esp_err_t e=mesh_storage_factory_clear(120000);
     if(e==ESP_ERR_NOT_SUPPORTED)ESP_LOGW(TAG,"factory reset: SD unavailable; card contents were not cleared");
     else if(e!=ESP_OK){ESP_LOGE(TAG,"factory reset SD cleanup failed: %s",esp_err_to_name(e));xSemaphoreTake(s_storage_lock,portMAX_DELAY);snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"failed");s_factory_reset_pending=false;xSemaphoreGive(s_storage_lock);vTaskDelete(NULL);}
-    e=nvs_flash_erase();
-    if(e==ESP_OK)e=nvs_flash_init();
-    if(e==ESP_OK){nvs_handle_t verify=0;uint8_t complete=0;esp_err_t ve=nvs_open(NVS_NS,NVS_READONLY,&verify);if(ve==ESP_OK){ve=nvs_get_u8(verify,"setup_complete",&complete);nvs_close(verify);if(ve!=ESP_ERR_NVS_NOT_FOUND||complete!=0)e=ESP_ERR_INVALID_STATE;}else if(ve!=ESP_ERR_NVS_NOT_FOUND)e=ve;}
+    /* NVS is open in every task by now, so the erase happens on the next boot
+     * in mesh_web_start(). Here only the marker is written. */
+    nvs_handle_t h=0;e=nvs_open(NVS_NS,NVS_READWRITE,&h);
+    if(e==ESP_OK){e=nvs_set_u8(h,"factory_reset",1);if(e==ESP_OK)e=nvs_commit(h);nvs_close(h);}
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
-    if(e==ESP_OK){s_boot_state=MESH_BOOT_UNCONFIGURED;memset(s_node_id,0,sizeof(s_node_id));memset(s_name,0,sizeof(s_name));snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"done");}
+    if(e==ESP_OK)snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"done");
     else{snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"failed");s_factory_reset_pending=false;}
     xSemaphoreGive(s_storage_lock);
-    if(e!=ESP_OK){ESP_LOGE(TAG,"factory reset NVS erase/verify failed: %s",esp_err_to_name(e));vTaskDelete(NULL);}
-    ESP_LOGW(TAG,"factory reset complete; restarting in setup mode");
+    if(e!=ESP_OK){ESP_LOGE(TAG,"factory reset marker failed: %s",esp_err_to_name(e));vTaskDelete(NULL);}
+    ESP_LOGW(TAG,"factory reset armed; restarting to erase NVS");
     vTaskDelay(pdMS_TO_TICKS(150));
     esp_restart();
 }
@@ -347,20 +351,6 @@ esp_err_t mesh_web_factory_reset_physical(void)
     xSemaphoreGive(s_storage_lock);
     if(xTaskCreate(factory_reset_task,"mesh_reset",4096,NULL,5,NULL)!=pdPASS){xSemaphoreTake(s_storage_lock,portMAX_DELAY);s_factory_reset_pending=false;snprintf(s_factory_reset_state,sizeof(s_factory_reset_state),"failed");xSemaphoreGive(s_storage_lock);return ESP_ERR_NO_MEM;}
     return ESP_OK;
-}
-/* shortcut: a 3 s BOOT hold opens the claim for two minutes after release;
- * upgrade to a one-shot code shown on the device if a node ever needs a
- * narrower window than that. */
-#define PRESENCE_WINDOW_MS 120000u
-/* Same physical check as the reset. A node with no accounts has nobody to ask,
- * so the claim is authorised by someone standing at the board, not by whoever
- * happens to be in WiFi range when the node is first provisioned. */
-void mesh_web_physical_presence(void)
-{
-    if(!s_storage_lock)return;
-    xSemaphoreTake(s_storage_lock,portMAX_DELAY);
-    s_presence_until_ms=(uint32_t)(esp_timer_get_time()/1000)+PRESENCE_WINDOW_MS;
-    xSemaphoreGive(s_storage_lock);
 }
 /* ---- accounts and sessions (MASTERLIST section 8) ---- */
 mesh_auth_t s_auth;
@@ -523,9 +513,8 @@ static esp_err_t logout_handler(httpd_req_t *r)
     httpd_resp_set_hdr(r,"Set-Cookie","mr_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
     return send_json(r,200,"{\"ok\":true}");
 }
-/* Creating the first admin needs no session (nobody exists to sign in), but it
- * does need the BOOT-hold window, so a node cannot be claimed from across the
- * room. Every later user is added by an admin session. */
+/* Creating the first admin needs no session (nobody exists to sign in yet).
+ * Every later user is added by an admin session. */
 static esp_err_t users_handler(httpd_req_t *r)
 {
     char body[MAX_BODY+1],name[MESH_AUTH_NAME],salt_hex[MESH_AUTH_SALT*2+1],verifier_hex[MESH_AUTH_VERIFIER*2+1];int got=receive_body(r,body);
@@ -535,10 +524,8 @@ static esp_err_t users_handler(httpd_req_t *r)
     bool admin=auth_admin(r,NULL);
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
     bool first=!mesh_auth_provisioned(&s_auth);
-    bool present=first&&(int32_t)(s_presence_until_ms-auth_now_ms())>0;
     xSemaphoreGive(s_storage_lock);
     if(!first&&!admin)return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
-    if(first&&!present)return send_status_json(r,403,"Forbidden","{\"error\":\"physical_presence_required\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
     /* Decided under the lock: two claims that both saw an empty table must not
      * let the loser in as a sessionless account. */
@@ -546,10 +533,9 @@ static esp_err_t users_handler(httpd_req_t *r)
     /* An existing name is a password change, not a create: letting add_user
      * overwrite it here would silently flip its admin flag. */
     bool exists=mesh_auth_user(&s_auth,name)!=NULL;
-    bool allowed=!exists&&(first?present:admin);
+    bool allowed=!exists&&(first||admin);
     bool ok=allowed&&mesh_auth_add_user(&s_auth,name,first,salt,verifier);
     esp_err_t e=ok?auth_save_locked():ESP_ERR_INVALID_ARG;
-    if(ok&&first)s_presence_until_ms=0;
     xSemaphoreGive(s_storage_lock);
     if(exists)return send_status_json(r,409,"Conflict","{\"error\":\"user_exists\"}");
     if(!allowed)return send_status_json(r,401,"Unauthorized","{\"error\":\"admin_required\"}");
@@ -882,6 +868,16 @@ static esp_err_t time_handler(httpd_req_t *r)
 }
 static esp_err_t time_set_handler(httpd_req_t *r)
 {
+    /* Only a signed-in account may move the clock: an open AP means anyone in
+     * range could otherwise rewrite the timestamps of stored history. */
+    char token[MESH_AUTH_TOKEN_CHARS + 1];
+    bool allowed = false;
+    if (auth_cookie(r, token)) {
+        xSemaphoreTake(s_storage_lock, portMAX_DELAY);
+        allowed = mesh_auth_session(&s_auth, token, auth_now_ms(), NULL, NULL);
+        xSemaphoreGive(s_storage_lock);
+    }
+    if (!allowed) return send_status_json(r, 401, "Unauthorized", "{\"error\":\"login_required\"}");
     char body[MAX_BODY + 1];
     if (receive_body(r, body) < 0) return send_json(r, 400, "{\"error\":\"invalid_request\"}");
     char *p = strstr(body, "\"epoch\"");
@@ -1087,6 +1083,19 @@ esp_err_t mesh_web_start(mesh_boot_state_t *state,char node_id[5],char display_n
     if(xTaskCreate(store_task,"mesh_store",4096,NULL,5,NULL)!=pdPASS)return ESP_ERR_NO_MEM;
     s_boot_id=esp_random();
     esp_err_t e=nvs_flash_init();
+    if(e==ESP_OK){
+        /* A factory reset is armed by a marker and erased here, before any task
+         * opens NVS. Erasing the partition while it is in use loses the erase
+         * or the writes that follow it. */
+        nvs_handle_t h=0;uint8_t erase_requested=0;
+        if(nvs_open(NVS_NS,NVS_READONLY,&h)==ESP_OK){(void)nvs_get_u8(h,"factory_reset",&erase_requested);nvs_close(h);}
+        if(erase_requested){
+            (void)nvs_flash_deinit();
+            e=nvs_flash_erase();
+            if(e==ESP_OK)e=nvs_flash_init();
+            if(e==ESP_OK)ESP_LOGW(TAG,"factory reset: NVS erased at boot");
+        }
+    }
     if(e!=ESP_OK){s_boot_state=MESH_BOOT_STORAGE_ERROR;ESP_LOGE(TAG,"NVS init failed; refusing to erase: %s",esp_err_to_name(e));}
     else {
         nvs_handle_t h=0; uint8_t complete=0; size_t ni=sizeof(s_node_id),nn=sizeof(s_name);

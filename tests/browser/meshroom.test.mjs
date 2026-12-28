@@ -221,15 +221,7 @@ test('admin opens self-registration and a new account can join', async () => {
   expect(server.state.users.some((u) => u.user === 'alice' && !u.admin)).toBe(true);
 });
 
-test('refused setup and refused login explain what to do next', async () => {
-  server.control({ presence_required: true });
-  await page.click('#settings-btn');
-  await page.click('#auth-open');
-  await page.fill('#auth-pass', 'correct horse');
-  await page.click('#auth-submit');
-  await waitText('#auth-note', 'Hold BOOT');
-
-  await page.click('#auth-cancel');
+test('refused login explains what to do next', async () => {
   server.stop();
   server = await startMock({
     provisioned: true,
