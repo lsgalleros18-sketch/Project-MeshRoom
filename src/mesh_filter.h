@@ -42,9 +42,6 @@ void mesh_dedup_init(mesh_dedup_cache_t *cache, mesh_dedup_entry_t *entries,
  * case it is recorded; false when it is a duplicate. */
 bool mesh_dedup_observe(mesh_dedup_cache_t *cache, uint16_t origin_node,
                         uint64_t origin_seq, uint32_t now_ms);
-/* Number of live entries, for logging and tests. */
-size_t mesh_dedup_live(const mesh_dedup_cache_t *cache, uint32_t now_ms);
-
 typedef enum {
     MESH_REPLAY_ACCEPT = 0,
     MESH_REPLAY_DUPLICATE,

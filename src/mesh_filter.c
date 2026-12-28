@@ -67,24 +67,6 @@ bool mesh_dedup_observe(mesh_dedup_cache_t *cache, uint16_t origin_node,
     return true;
 }
 
-size_t mesh_dedup_live(const mesh_dedup_cache_t *cache, uint32_t now_ms)
-{
-    if (cache == NULL || cache->entries == NULL)
-    {
-        return 0;
-    }
-    size_t live = 0;
-    for (size_t i = 0; i < cache->capacity; i++)
-    {
-        const mesh_dedup_entry_t *entry = &cache->entries[i];
-        if (entry->origin_node != 0 && !dedup_expired(entry->seen_ms, now_ms))
-        {
-            live++;
-        }
-    }
-    return live;
-}
-
 static mesh_replay_window_t *replay_window(mesh_replay_table_t *table,
                                            uint16_t tx_node)
 {

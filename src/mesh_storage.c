@@ -1363,16 +1363,4 @@ void mesh_storage_deinit(void)
     s_initialized=false;
 }
 
-esp_err_t mesh_storage_backup(uint32_t *records, uint32_t timeout_ms)
-{
-    (void)records;
-    (void)timeout_ms;
-    return ESP_ERR_NOT_SUPPORTED;
-}
 
-esp_err_t mesh_storage_restore(uint32_t *records, uint32_t timeout_ms)
-{
-    (void)records;
-    (void)timeout_ms;
-    return ESP_ERR_NOT_SUPPORTED;
-}

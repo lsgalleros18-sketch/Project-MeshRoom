@@ -38,7 +38,6 @@ typedef struct {
 } mesh_neighbour_table_t;
 
 void mesh_neighbour_init(mesh_neighbour_table_t *table);
-void mesh_neighbour_clear(mesh_neighbour_table_t *table);
 
 /* Record any authenticated frame from node. The first sample is taken as is;
  * later ones move one eighth of the way toward the new reading. */

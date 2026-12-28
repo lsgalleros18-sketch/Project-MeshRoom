@@ -88,13 +88,6 @@ int main(void)
     assert(mesh_airtime_estimate_ms(200) > mesh_airtime_estimate_ms(50));
     assert(mesh_airtime_estimate_ms(255) <= 400u);
 
-    /* Backoff is bounded and deterministic. */
-    for (uint32_t seed = 0; seed < 1000; ++seed)
-        assert(mesh_airtime_backoff_ms(seed) <= MESH_BACKOFF_MAX_MS);
-    assert(mesh_airtime_backoff_ms(0) == 0);
-    assert(mesh_airtime_backoff_ms(7) == 7);
-    assert(mesh_airtime_backoff_ms(MESH_BACKOFF_MAX_MS + 1) == 0);
-
     puts("airtime: all checks passed");
     return 0;
 }

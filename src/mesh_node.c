@@ -75,9 +75,3 @@ mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,
     if (result.relay) result.delay_ms = mesh_relay_delay_ms(parsed);
     return result;
 }
-
-void mesh_node_mark_two_way(mesh_node_t *const node, uint16_t node_id, bool two_way)
-{
-    if (node == NULL) return;
-    mesh_neighbour_mark_two_way(&node->neighbour_table, node_id, two_way);
-}

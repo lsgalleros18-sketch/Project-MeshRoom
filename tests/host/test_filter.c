@@ -6,13 +6,10 @@ static void test_dedup(void)
     mesh_dedup_entry_t storage[4];
     mesh_dedup_cache_t cache;
     mesh_dedup_init(&cache, storage, 4);
-    assert(mesh_dedup_live(&cache, 0) == 0);
 
     assert(mesh_dedup_observe(&cache, 1, 100, 0));
     assert(!mesh_dedup_observe(&cache, 1, 100, 0));
-    assert(mesh_dedup_live(&cache, 0) == 1);
     assert(mesh_dedup_observe(&cache, 1, 101, 0));
-    assert(mesh_dedup_live(&cache, 0) == 2);
     /* distinct origins are distinct messages */
     assert(mesh_dedup_observe(&cache, 2, 100, 0));
 
@@ -29,7 +26,6 @@ static void test_dedup(void)
     /* node 0 is not a message identity: never recorded, reported as new */
     mesh_dedup_init(&cache, storage, 4);
     assert(mesh_dedup_observe(&cache, 0, 7, 0));
-    assert(mesh_dedup_live(&cache, 0) == 0);
 
     /* a full cache stays bounded and keeps accepting distinct messages */
     mesh_dedup_entry_t small[2];
@@ -37,7 +33,6 @@ static void test_dedup(void)
     assert(mesh_dedup_observe(&cache, 4, 1, 0));
     assert(mesh_dedup_observe(&cache, 4, 2, 0));
     assert(mesh_dedup_observe(&cache, 4, 3, 0));
-    assert(mesh_dedup_live(&cache, 0) == 2);
     assert(!mesh_dedup_observe(&cache, 4, 2, 0));
     assert(!mesh_dedup_observe(&cache, 4, 3, 0));
 
@@ -45,7 +40,6 @@ static void test_dedup(void)
     mesh_dedup_init(NULL, storage, 4);
     mesh_dedup_init(&cache, NULL, 4);
     assert(mesh_dedup_observe(&cache, 1, 1, 0));
-    assert(mesh_dedup_live(NULL, 0) == 0);
 }
 
 static void test_replay(void)

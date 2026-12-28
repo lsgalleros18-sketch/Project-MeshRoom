@@ -4,7 +4,6 @@
 #include "mesh_protocol.h"
 
 #define MESH_PENDING_CAPACITY 8
-#define MESH_DUPLICATE_CAPACITY 16
 #define MESH_ACK_PRIORITY_BURST 3
 
 /* ACK wait window for the first attempt. Each retry doubles it: 2 s, 4 s, 8 s. */
@@ -28,9 +27,6 @@ typedef struct {
     uint64_t tx_done_timestamp_ms;
 } mesh_pending_entry_t;
 typedef struct { mesh_pending_entry_t pending[MESH_PENDING_CAPACITY]; uint32_t next_id; } mesh_manager_t;
-typedef struct { char source[MESH_NODE_ID_LEN + 1]; uint32_t message_id; bool occupied; } mesh_duplicate_entry_t;
-typedef struct { mesh_duplicate_entry_t entries[MESH_DUPLICATE_CAPACITY]; size_t next; } mesh_duplicate_cache_t;
-typedef struct { bool deliver; bool acknowledge; bool duplicate; } mesh_duplicate_decision_t;
 
 /*
  * One entry per pending slot that reached its ACK deadline. The caller owns the
@@ -57,7 +53,6 @@ void mesh_manager_commit(mesh_manager_t *manager, size_t slot);
 void mesh_manager_release(mesh_manager_t *manager, size_t slot);
 void mesh_manager_tx_done(mesh_manager_t *manager, uint32_t id, uint64_t timestamp_ms);
 void mesh_manager_tx_failed(mesh_manager_t *manager, uint32_t id);
-bool mesh_manager_ack(mesh_manager_t *manager, const char *local_id, const mesh_packet_t *ack, uint32_t *local_handle);
 /* Protocol v3 has no 32-bit message ID: the ACK names (origin node, origin seq)
  * and the pending slot is found by the sequence's low 32 bits plus the peer. */
 bool mesh_manager_acknowledge(mesh_manager_t *manager, uint32_t origin_seq_low,
@@ -65,10 +60,6 @@ bool mesh_manager_acknowledge(mesh_manager_t *manager, uint32_t origin_seq_low,
 size_t mesh_manager_expire(mesh_manager_t *manager, uint64_t now_ms,
                            mesh_expire_result_t *out, size_t capacity);
 void mesh_manager_defer(mesh_manager_t *manager, size_t slot, uint64_t now_ms);
-bool mesh_duplicate_seen(const mesh_duplicate_cache_t *cache, const char *source, uint32_t id);
-void mesh_duplicate_add(mesh_duplicate_cache_t *cache, const char *source, uint32_t id);
-mesh_duplicate_decision_t mesh_duplicate_decide(const mesh_duplicate_cache_t *cache,
-                                                const char *source, uint32_t id, bool broadcast);
 mesh_tx_kind_t mesh_tx_select(bool data_waiting, bool ack_waiting, uint8_t completed_acks);
 uint8_t mesh_tx_attempt_completed(mesh_tx_kind_t kind, uint8_t completed_acks);
 

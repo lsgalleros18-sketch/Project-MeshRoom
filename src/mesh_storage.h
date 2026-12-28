@@ -78,9 +78,6 @@ bool mesh_storage_load_recent(mesh_storage_message_t *out, uint32_t timeout_ms);
 void mesh_storage_ack_recovery(const mesh_storage_message_t *record);
 void mesh_storage_defer_recovery(const mesh_storage_message_t *record);
 esp_err_t mesh_storage_flush(uint32_t timeout_ms);
-/* shortcut: encrypted backup/restore is V3 and not implemented; always fails. */
-esp_err_t mesh_storage_backup(uint32_t *records, uint32_t timeout_ms);
-esp_err_t mesh_storage_restore(uint32_t *records, uint32_t timeout_ms);
 esp_err_t mesh_storage_clear_gap(uint32_t timeout_ms);
 void mesh_storage_deinit(void);
 

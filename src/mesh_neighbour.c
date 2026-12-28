@@ -7,11 +7,6 @@ void mesh_neighbour_init(mesh_neighbour_table_t *table)
     if (table != NULL) memset(table, 0, sizeof *table);
 }
 
-void mesh_neighbour_clear(mesh_neighbour_table_t *table)
-{
-    mesh_neighbour_init(table);
-}
-
 /* Free slot first, otherwise the neighbour heard longest ago. */
 static mesh_neighbour_t *entry_for(mesh_neighbour_table_t *table, uint16_t node)
 {

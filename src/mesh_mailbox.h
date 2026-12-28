@@ -60,11 +60,6 @@ bool mesh_mailbox_add(mesh_mailbox_t *mailbox, uint16_t sender_node,
 bool mesh_mailbox_has(const mesh_mailbox_t *mailbox, uint16_t sender_node,
                       uint32_t message_id);
 
-/* Sender query with payload copy. Returns false when absent or too small. */
-bool mesh_mailbox_query(const mesh_mailbox_t *mailbox, uint16_t sender_node,
-                        uint32_t message_id, uint8_t *payload, size_t capacity,
-                        size_t *length, char *recipient, size_t recipient_capacity);
-
 /* Drops entries whose lifetime has elapsed. now_ms == 0 leaves everything. */
 void mesh_mailbox_expire(mesh_mailbox_t *mailbox, uint32_t now_ms);
 

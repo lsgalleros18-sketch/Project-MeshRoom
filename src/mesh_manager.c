@@ -77,20 +77,6 @@ void mesh_manager_tx_failed(mesh_manager_t *manager, uint32_t id)
         if (manager->pending[i].state == MESH_SLOT_QUEUED && manager->pending[i].message_id == id) { mesh_manager_release(manager, i); return; }
 }
 
-bool mesh_manager_ack(mesh_manager_t *manager, const char *local_id, const mesh_packet_t *ack, uint32_t *local_handle)
-{
-    if (!manager || !local_id || !ack || ack->type != MESH_TYPE_ACK) return false;
-    for (size_t i = 0; i < (size_t)MESH_PENDING_CAPACITY; ++i) {
-        mesh_pending_entry_t *entry = &manager->pending[i];
-        if (entry->state == MESH_SLOT_PENDING && entry->message_id == ack->message_id &&
-            mesh_node_id_equal(entry->destination, ack->source) &&
-            mesh_node_id_equal(entry->source, ack->destination) && mesh_node_id_equal(local_id, ack->destination)) {
-            entry->state = MESH_SLOT_DELIVERED; if(local_handle)*local_handle=entry->local_handle;mesh_manager_release(manager, i); return true;
-        }
-    }
-    return false;
-}
-
 bool mesh_manager_acknowledge(mesh_manager_t *manager, uint32_t origin_seq_low,
                               const char *from, uint32_t *local_handle)
 {
@@ -160,33 +146,6 @@ void mesh_manager_defer(mesh_manager_t *manager, size_t slot, uint64_t now_ms)
     /* Re-queueing failed, so wait a further timeout instead of spinning. */
     entry->state = MESH_SLOT_PENDING;
     entry->tx_done_timestamp_ms = now_ms;
-}
-
-bool mesh_duplicate_seen(const mesh_duplicate_cache_t *cache, const char *source, uint32_t id)
-{
-    if (!cache || !source) return false;
-    for (size_t i = 0; i < (size_t)MESH_DUPLICATE_CAPACITY; ++i)
-        if (cache->entries[i].occupied && cache->entries[i].message_id == id &&
-            mesh_node_id_equal(cache->entries[i].source, source)) return true;
-    return false;
-}
-
-mesh_duplicate_decision_t mesh_duplicate_decide(const mesh_duplicate_cache_t *cache,
-                                                const char *source, uint32_t id, bool broadcast)
-{
-    bool duplicate = mesh_duplicate_seen(cache, source, id);
-    return (mesh_duplicate_decision_t){
-        .deliver = !duplicate,
-        .acknowledge = !broadcast,
-        .duplicate = duplicate
-    };
-}
-
-void mesh_duplicate_add(mesh_duplicate_cache_t *cache, const char *source, uint32_t id)
-{
-    if (!cache || !source || !mesh_node_id_valid(source) || mesh_node_id_is_broadcast(source)) return;
-    mesh_duplicate_entry_t *entry = &cache->entries[cache->next++ % MESH_DUPLICATE_CAPACITY];
-    memcpy(entry->source, source, strlen(source) + 1); entry->message_id = id; entry->occupied = true;
 }
 
 mesh_tx_kind_t mesh_tx_select(bool data_waiting, bool ack_waiting, uint8_t completed_acks)

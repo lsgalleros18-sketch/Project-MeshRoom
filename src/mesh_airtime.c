@@ -76,7 +76,3 @@ uint32_t mesh_airtime_estimate_ms(size_t payload_length)
     return 13u + (symbols * 1024u + 999u) / 1000u;
 }
 
-uint32_t mesh_airtime_backoff_ms(uint32_t seed)
-{
-    return seed % (MESH_BACKOFF_MAX_MS + 1u);
-}

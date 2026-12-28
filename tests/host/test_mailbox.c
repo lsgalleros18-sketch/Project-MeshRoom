@@ -8,17 +8,23 @@ static void payload(uint8_t *out, size_t length, uint8_t seed)
     for (size_t i = 0; i < length; ++i) out[i] = (uint8_t)(seed + i);
 }
 
+static const mesh_mailbox_entry_t *entry_from(const mesh_mailbox_t *mailbox, uint16_t node)
+{
+    for (unsigned i = 0; i < MESH_MAILBOX_SLOTS; ++i)
+        if (mailbox->entries[i].used && mailbox->entries[i].sender_node == node)
+            return &mailbox->entries[i];
+    return NULL;
+}
+
 int main(void)
 {
     mesh_mailbox_t mailbox;
     mesh_mailbox_init(&mailbox);
     assert(mesh_mailbox_count(&mailbox) == 0);
 
-    uint8_t first[8], second[8], take[ MESH_V3_MAX_PAYLOAD];
+    uint8_t first[8], second[8];
     payload(first, sizeof first, 1);
     payload(second, sizeof second, 2);
-    size_t take_length = 0;
-    char recipient[8] = "";
 
     /* Bad input refused. */
     assert(!mesh_mailbox_add(&mailbox, 0, "alice", 1, first, sizeof first, 1000, 0));
@@ -31,10 +37,11 @@ int main(void)
     assert(mesh_mailbox_has(&mailbox, 1234, 42));
     assert(!mesh_mailbox_has(&mailbox, 1234, 7));
     assert(mesh_mailbox_count(&mailbox) == 1);
-    assert(mesh_mailbox_query(&mailbox, 1234, 42, take, sizeof take, &take_length,
-                             recipient, sizeof recipient));
-    assert(take_length == sizeof first && !memcmp(take, first, take_length));
-    assert(strcmp(recipient, "alice") == 0);
+    /* The stored copy and the account name survive as sent. */
+    const mesh_mailbox_entry_t *stored = entry_from(&mailbox, 1234);
+    assert(stored && stored->length == sizeof first);
+    assert(!memcmp(stored->payload, first, sizeof first));
+    assert(strcmp(stored->recipient, "alice") == 0);
 
     /* Duplicate ignored. */
     assert(mesh_mailbox_add(&mailbox, 1234, "alice", 42, second, sizeof second, 1000, 0));
@@ -74,10 +81,10 @@ int main(void)
     assert(mesh_mailbox_load(&loaded, blob, blob_length));
     assert(mesh_mailbox_count(&loaded) == 2);
     assert(mesh_mailbox_has(&loaded, 4321, 2));
-    assert(mesh_mailbox_query(&loaded, 4321, 2, take, sizeof take, &take_length,
-                             recipient, sizeof recipient));
-    assert(take_length == sizeof second && !memcmp(take, second, take_length));
-    assert(strcmp(recipient, "bob") == 0);
+    const mesh_mailbox_entry_t *reloaded = entry_from(&loaded, 4321);
+    assert(reloaded && reloaded->length == sizeof second);
+    assert(!memcmp(reloaded->payload, second, sizeof second));
+    assert(strcmp(reloaded->recipient, "bob") == 0);
 
     /* Read state survives the blob. */
     for (unsigned i = 0; i < MESH_MAILBOX_SLOTS; ++i)

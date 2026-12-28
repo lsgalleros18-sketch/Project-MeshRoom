@@ -96,27 +96,6 @@ bool mesh_mailbox_has(const mesh_mailbox_t *mailbox, uint16_t sender_node,
     return find_slot(mailbox, sender_node, message_id) >= 0;
 }
 
-bool mesh_mailbox_query(const mesh_mailbox_t *mailbox, uint16_t sender_node,
-                        uint32_t message_id, uint8_t *payload, size_t capacity,
-                        size_t *length, char *recipient, size_t recipient_capacity)
-{
-    int slot = find_slot(mailbox, sender_node, message_id);
-    if (slot < 0) return false;
-    const mesh_mailbox_entry_t *e = &mailbox->entries[slot];
-    if (payload && length) {
-        if (e->length > capacity) return false;
-        memcpy(payload, e->payload, e->length);
-        *length = e->length;
-    }
-    if (recipient && recipient_capacity) {
-        size_t rl = strlen(e->recipient);
-        if (rl >= recipient_capacity) rl = recipient_capacity - 1;
-        memcpy(recipient, e->recipient, rl);
-        recipient[rl] = 0;
-    }
-    return true;
-}
-
 void mesh_mailbox_expire(mesh_mailbox_t *mailbox, uint32_t now_ms)
 {
     if (!mailbox || now_ms == 0) return;

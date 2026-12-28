@@ -28,21 +28,6 @@ int main(void)
     mesh_manager_tx_done(&manager, id, 1234);
     assert(manager.pending[slot].state == MESH_SLOT_PENDING && manager.pending[slot].tx_done_timestamp_ms == 1234);
 
-    mesh_packet_t ack = {.type=MESH_TYPE_ACK, .message_id=id};
-    (void)strcpy(ack.source, "3"); (void)strcpy(ack.destination, "1");
-    assert(!mesh_manager_ack(&manager, "1", &ack, NULL));
-    (void)strcpy(ack.source, "2"); ack.message_id++;
-    assert(!mesh_manager_ack(&manager, "1", &ack, NULL));
-    ack.message_id=id;
-    assert(!mesh_manager_ack(&manager, "4", &ack, NULL));
-    (void)strcpy(ack.destination, "4");
-    assert(!mesh_manager_ack(&manager, "1", &ack, NULL));
-    (void)strcpy(ack.destination, "1");
-    uint32_t local_handle = 0;
-    assert(mesh_manager_ack(&manager, "1", &ack, &local_handle) && local_handle == 0xABCDEF01U);
-    assert(manager.pending[slot].state == MESH_SLOT_FREE);
-    assert(!mesh_manager_ack(&manager, "1", &ack, NULL));
-
     assert(mesh_manager_reserve(&manager, "1", "*", body, sizeof(body), &id) < 0);
     mesh_manager_init(&manager, 100);
     for (size_t i = 0; i < (size_t)MESH_PENDING_CAPACITY; ++i) {
@@ -52,25 +37,6 @@ int main(void)
     unchanged_counter = manager.next_id;
     assert(mesh_manager_reserve(&manager, "1", "2", body, sizeof(body), &id) == -2);
     assert(manager.next_id == unchanged_counter);
-
-    mesh_duplicate_cache_t cache = {0};
-    assert(!mesh_duplicate_seen(&cache, "1", 7));
-    mesh_duplicate_decision_t decision = mesh_duplicate_decide(&cache, "1", 7, false);
-    assert(decision.deliver && decision.acknowledge && !decision.duplicate);
-    /* No insertion models failed application acceptance. */
-    assert(mesh_duplicate_decide(&cache, "1", 7, false).deliver);
-    mesh_duplicate_add(&cache, "1", 7);
-    assert(mesh_duplicate_seen(&cache, "1", 7));
-    decision = mesh_duplicate_decide(&cache, "1", 7, false);
-    assert(!decision.deliver && decision.acknowledge && decision.duplicate);
-    decision = mesh_duplicate_decide(&cache, "1", 8, true);
-    assert(decision.deliver && !decision.acknowledge);
-    mesh_duplicate_add(&cache, "1", 8);
-    decision = mesh_duplicate_decide(&cache, "1", 8, true);
-    assert(!decision.deliver && !decision.acknowledge && decision.duplicate);
-    for (uint32_t i = 0; i < (uint32_t)MESH_DUPLICATE_CAPACITY; ++i)
-        mesh_duplicate_add(&cache, "2", 100 + i);
-    assert(!mesh_duplicate_seen(&cache, "1", 7));
 
     uint8_t ack_attempts = 0;
     for (unsigned i = 0; i < MESH_ACK_PRIORITY_BURST; ++i) {
@@ -155,10 +121,7 @@ int main(void)
     assert(slot >= 0);
     mesh_manager_commit(&manager, (size_t)slot);
     mesh_manager_tx_done(&manager, id, 500);
-    mesh_packet_t good_ack = {.type = MESH_TYPE_ACK, .message_id = id};
-    (void)strcpy(good_ack.source, "5");
-    (void)strcpy(good_ack.destination, "1");
-    assert(mesh_manager_ack(&manager, "1", &good_ack, NULL));
+    assert(mesh_manager_acknowledge(&manager, id, "5", NULL));
     assert(mesh_manager_expire(&manager, 1000000, expired, MESH_PENDING_CAPACITY) == (size_t)0);
 
     /* Capacity zero must never transition a slot. */
@@ -182,7 +145,7 @@ int main(void)
     manager.pending[slot].local_handle = 0x55;
     mesh_manager_commit(&manager, (size_t)slot);
     mesh_manager_tx_done(&manager, (uint32_t)1234567890123ULL, 0);
-    local_handle = 0;
+    uint32_t local_handle = 0;
     assert(!mesh_manager_acknowledge(&manager, (uint32_t)1234567890123ULL, "8", &local_handle));
     assert(mesh_manager_acknowledge(&manager, (uint32_t)1234567890123ULL, "9", &local_handle) &&
            local_handle == 0x55);

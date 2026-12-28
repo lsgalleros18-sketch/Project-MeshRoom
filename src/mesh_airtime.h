@@ -23,7 +23,6 @@
 #define MESH_AIRTIME_CONTROL_BURST_MS 4000u
 #define MESH_AIRTIME_ACK_BURST_MS 1000u
 #define MESH_AIRTIME_USER_BURST_MS 2000u
-#define MESH_BACKOFF_MAX_MS 200u
 
 typedef struct {
     uint32_t credit_ms;
@@ -59,9 +58,5 @@ uint32_t mesh_airtime_wait_ms(mesh_airtime_t *airtime, mesh_airtime_class_t kind
 /* Time on air for the fixed profile (SF7, BW125, CR4/5, 8-symbol preamble,
  * explicit header, CRC on), rounded up. A bench measurement refines this. */
 uint32_t mesh_airtime_estimate_ms(size_t payload_length);
-
-/* Bounded random backoff for a busy channel; the caller supplies the seed so
- * tests stay deterministic. */
-uint32_t mesh_airtime_backoff_ms(uint32_t seed);
 
 #endif
