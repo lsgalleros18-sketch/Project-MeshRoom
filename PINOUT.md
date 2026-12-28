@@ -10,7 +10,7 @@ truth for the wiring. Every pin below matches the firmware defines.
 | SPI2 (radio) | SCK 12, MISO 13, MOSI 11, NSS 10 | SX1278 only |
 | SPI3 (shared) | SCK 4, MOSI 5, MISO 17 | ILI9341 display and microSD card |
 | I2C0 | SDA 8, SCL 9 | DS3231 RTC (0x68) |
-| BOOT button | GPIO 0 (active low, onboard) | First-admin claim, factory reset |
+| BOOT button | GPIO 0 (active low, onboard) | Factory reset |
 | RGB LED | GPIO 48 (onboard WS2812) | Green reset signal |
 | UART0 console | TX 43, RX 44 | USB-UART port, 115200 baud |
 
@@ -74,7 +74,7 @@ The firmware runs the SD card at 400 kHz on SPI3.
 
 | Item | GPIO | Note |
 |---|---|---|
-| BOOT button | GPIO 0 | Hold 3 s for first-admin claim, 5 s then release for factory reset |
+| BOOT button | GPIO 0 | Hold 5 s, then release for factory reset |
 | RGB status LED | GPIO 48 | Onboard WS2812; turns green at 5 s hold, off until then |
 | USB-UART console | TX GPIO 43, RX GPIO 44 | Serial log and command line, 115200 baud |
 

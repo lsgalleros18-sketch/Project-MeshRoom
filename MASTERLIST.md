@@ -106,9 +106,9 @@ succeeded); `H` claimed nowhere.
 
 | Module | Responsibility | Missing / broken | Action |
 |---|---|---|---|
-| `src/main.c` (1193 lines) | SX1278 driver, TX/RX, ACK queue, CLI, `app_main` | No transport interface; single hop; no hop limit, relay, crypto, replay, nonce counter; `spi_device_transmit` has no timeout | split + finish |
+| `src/main.c` (1974 lines, deleted 2026-12-28) | V1 monolith: SX1278 driver, TX/RX, ACK queue, CLI, `app_main` | Was never in `src/CMakeLists.txt`, so it was not built and would not compile; the build uses `app_main.c` plus `src/tasks|messaging|protocol|persistence/` | deleted |
 | `src/mesh_protocol.c/.h` | v2 packet encode/decode, UTF-8 validation, ID rules, 37-byte header + CRC-16 | Frame is plaintext; header does not carry hop count, nonce or origin sequence separately | freeze then extend |
-| `src/mesh_manager.c/.h` | Pending table (8), ACK deadline sweep, retry, duplicate cache | Duplicate cache is 16 entries with no expiry (needs 8192 / 10 min); `msg_id` is 32-bit random, not a persistent 64-bit sequence | finish |
+| `src/mesh_manager.c/.h` | Pending table (8), ACK deadline sweep, retry | The pending table is live; `mesh_manager_ack()` and the V1 duplicate cache in the same file are unused, because v3 dedup is `mesh_filter.c` (8192 / 10 min) | remove the dead pair, keep the table |
 | `src/mesh_web.c` | HTTP API, AP, UI serving, history, delivery status | No admin auth, no nickname, no post limits; recovered records re-stamped with boot time | fix + finish |
 | `src/mesh_storage.c` | SD/FATFS worker, segments, recovery, gap marker, SD self-test | SD archive is optional; broadcast history also uses the LittleFS flash ring (`mesh_broadcast_history.c`) | keep, hardware test |
 | `src/mesh_storage_format.c` | CRC32 JSONL serialize/parse (pure) | Record carries no timestamp field | finish |
@@ -383,7 +383,7 @@ Tag format `[release | phase]`.
 ### 3. Message ID, duplicate control, flooding
 - [x] [V1|P1] `I,B,H` Unique 64-bit persistent origin sequence, reserved in NVS before use.
 - [x] [V1|P1] `I,B,H` Separate 64-bit nonce counter per transmission.
-- [x] [V1|P1] `I,B,H` 8192-entry duplicate cache with 10-minute expiry, wired into `main.c`.
+- [x] [V1|P1] `I,B,H` 8192-entry duplicate cache with 10-minute expiry, wired into the receive path (`messaging/message_receive.c`, through `mesh_node_init`).
 - [x] [V1|P1] Duplicate identity is origin node + message ID.
 - [x] [V1|P1] Duplicates are not displayed or re-forwarded.
 - [~] [V1|P1] `I,B,H` 64-packet replay window wired and host-tested; the bitmap is not persisted across reboot (reserved nonce blocks prevent reuse).
@@ -434,7 +434,7 @@ Tag format `[release | phase]`.
   their own bucket (3 000 ms/h, burst 1 000 ms), so relays and HELLOs (6 000 ms/h)
   cannot starve them; messages use the 75 % bucket. `test_airtime.c` spends a
   minute of relays dry and an ACK still fits.
-- [x] [V1|P2] `I,B` Low-priority packets delayed first. `radio_task.c` picks every send through `mesh_sched_next()` (`mesh_schedule.c`): ACKs first up to a burst of 3, then control (HELLO and route records), then chat, with relayed background frames last and promoted after 8 passes so a busy queue cannot starve them. Readiness (queue, relay due time, airtime fit) is checked in the task before the scheduler runs. `test_schedule` covers the order, the ACK burst cap, the background rescue and the empty case; `make test` now includes `test_schedule` and `test_rtc`.
+- [x] [V1|P2] `I,B` Low-priority packets delayed first. `radio_task.c` picks every send through `mesh_sched_next()` (`mesh_schedule.c`): ACKs first up to a burst of 3, then control (HELLO and route records), then a relay frame that has waited 8 passes, then chat, and relayed frames last otherwise, so a busy queue cannot starve them. Readiness (queue, relay due time, airtime fit) is checked in the task before the scheduler runs. `test_schedule` covers the order, the ACK burst cap, the background rescue and the empty case; `make test` now includes `test_schedule` and `test_rtc`.
 - [~] [V1|P2] `H` Bounded random backoff (`mesh_airtime_backoff_ms`, host-tested); nothing calls it yet, a failed send is retried by the manager.
 - [x] [V1|P2] `I,B,H` Any node relays with the frozen rule.
 - [~] [V1|P2] `H` Airtime and backoff are host-tested; no test drives a saturated channel through the retry path.
@@ -495,7 +495,7 @@ challenge-response, or admin login is allowed over local USB only. Everything
 else is a normal login — session, token, idle timeout and lockout come from the
 user-session code, not a second path.
 
-- [x] Admin account and user management. `H, I,B` 4 account slots in NVS, `POST /api/users` creates: the first admin needs no session but must land inside the BOOT-hold presence window (3 s hold opens it for 2 minutes), and every later user needs an admin session. `GET /api/users` lists each account with `admin`, `enabled` and `display`; `POST /api/users/remove` and `/api/users/password` remove an account or rotate its password; `/api/users/enable`, `/api/users/role` and `/api/users/display` disable/re-enable, promote/demote and set the chat name. A disabled account cannot log in, a role change ends that account's sessions, and the last enabled admin can be neither disabled nor demoted. Persistence: NVS `u<i>_e`/`u<i>_d` alongside the existing keys, all six erased together on remove.
+- [x] Admin account and user management. `H, I,B` 4 account slots in NVS, `POST /api/users` creates: the first admin needs no session, and every later user needs an admin session. `GET /api/users` lists each account with `admin`, `enabled` and `display`; `POST /api/users/remove` and `/api/users/password` remove an account or rotate its password; `/api/users/enable`, `/api/users/role` and `/api/users/display` disable/re-enable, promote/demote and set the chat name. A disabled account cannot log in, a role change ends that account's sessions, and the last enabled admin can be neither disabled nor demoted. Persistence: NVS `u<i>_e`/`u<i>_d` alongside the existing keys, all six erased together on remove.
 - [x] [V2|P4] Shared admin account: identical username and password on every node, `role=admin`. `H, I,B` One account format on every node; `admin` is a per-account flag in `src/mesh_auth.h`.
 - [x] [V2|P4] Admin password hashed at provisioning with a per-node salt; plaintext never stored, printed or logged. `H, I,B` `mesh_auth_kdf` = 10 000 x SHA-256(salt||pw) with a 16-byte per-node salt; NVS holds salt+verifier only (`auth_save_locked`).
 - [x] [V2|P4] Admin login never puts the password on the network in clear (challenge-response, or local USB only). `H, I,B` `GET /api/login/challenge` returns salt + 16 random bytes, the page answers `HMAC(verifier, challenge)`; the challenge is consumed once. The password itself never leaves the browser.
@@ -610,7 +610,7 @@ user-session code, not a second path.
 - [x] Incompatible protocol versions are detected and counted.
 
 ### 15. Time
-- [~] [V1|P3] `I,B` Phone-provided local time as an informational setting. `GET /api/time` returns `synced`, `source` (`rtc`, `phone` or `none`) and the current `epoch`; `POST /api/time` accepts `{"epoch":<seconds>}` within 2020–2100 and sets the clock for this boot when no RTC is present. The time is not stored in NVS and the UI does not show it yet.
+- [~] [V1|P3] `I,B` Phone-provided local time as an informational setting. `GET /api/time` returns `synced`, `source` (`rtc`, `phone` or `none`) and the current `epoch`; `POST /api/time` needs a signed-in session, accepts `{"epoch":<seconds>}` within 2020–2100 and sets the clock for this boot when no RTC is present. The time is not stored in NVS and the UI does not show it yet.
 - [x] [V1|P3] Origin sequence used for identity/dedup, not a global clock.
 - [~] [V1|P3] Local arrival index assigned and displayed in order.
 - [ ] [V1|P3] Timestamps labelled unsynchronised when unknown.
@@ -688,7 +688,7 @@ input never crashes `[x]`; duplicate and hop tests pass `[x]`.
 ### PHASE 4 — Accounts, authentication, sessions
 Implemented (details and evidence in §8): salted challenge-response login with
 4 account slots, sessions 4–8 with idle timeout and lockout, a bounded waiting
-queue and waiting page, the first-admin claim gated on the BOOT hold, admin
+queue and waiting page, first-admin creation on the first sign-in, admin
 list/remove/password/disable/role, per-account display names, and a
 per-account inbox filter over the shared history. Self-registration exists
 behind an admin toggle that defaults off. Still open from this phase: reset
@@ -769,6 +769,7 @@ grep -c '^- \[ \]' MASTERLIST.md          # open
 
 | Date | Done | Partial | Open | Note |
 |---|---:|---:|---:|---|
+| 2026-12-28 | 183 | 68 | 40 | Code review follow-up. Dead V1 files deleted: `src/main.c`, `mesh_boot.c/.h`, `mesh_nvs.c/.h` and their host test. `#group` recursion in `message_receive.c` replaced by one delivery per node. Outbox restore stamps the entry it just added, not `count - 1`. The radio path no longer redraws the LCD, and text drawing uses row writes instead of one window per pixel. Relay frames get random jitter, and a queued relay is cancelled when the same frame is heard again. The neighbour lookup moved under `s_neighbour_mutex`. `keys_load()` refuses the build-time dev key, so the radio stays off until `key set` stores one, and `/api/state` reports `key_stored`. `POST /api/time` needs a signed-in session. Each account keeps its own login challenge instead of one shared slot. Factory reset writes a marker and erases NVS at the next boot, not while other tasks hold it open. `history backup|restore` removed (they always returned `ESP_ERR_NOT_SUPPORTED`). `pio run` SUCCESS and the host suites pass. No hardware run. |
 | 2026-12-20 | 183 | 68 | 40 | Route request frame. Added `MESH_TYPE_ROUTE_REQ` (0x07), an empty-payload one-hop broadcast accepted by the v3 parser only with length 0. `queue_route_request()` sends it once at boot and when a new neighbour is first heard; `handle_route_request_frame()` answers with the node's signed link record, so a new node gets neighbours' records immediately instead of waiting for the 120 s refresh. `test_protocol` passes and `pio run` SUCCESS. No hardware: the request/reply exchange over the radio is untested. |
 | 2026-12-20 | 182 | 69 | 40 | Send order and RTC time wiring. `mesh_schedule.c` was already in the send path: `radio_task.c` asks `mesh_sched_next()` each pass (ACK up to burst, control, rescued relay, chat, background) after checking queue, due time and airtime fit; this change only adds `test_schedule` and `test_rtc` to `tests/host/Makefile` and ticks the matching box. `mesh_rtc.c` was not built or called: it is now in `src/CMakeLists.txt` (with `esp_driver_i2c`), `mesh_web_start()` reads the DS3231 once at boot, and the new `GET`/`POST /api/time` handlers report and set the wall clock, using the RTC when present and a phone-provided epoch otherwise; `mesh_rtc_advance()` advances a saved epoch by uptime. The RTC SCL pin moved from GPIO9 to GPIO7 because GPIO9 is the LoRa reset line. `test_rtc` and `test_schedule` pass, `pio run` SUCCESS. No hardware: the I2C probe/read, the pin move and `/api/time` over HTTP were not tried on a node. |
 | 2026-12-20 | 180 | 68 | 43 | Link-state routing wiring confirmed and covered by a host flow test. The split firmware already sends signed one-hop ROUTE records (`queue_route_record()` in `protocol_handlers.c`, called at boot +15 s, on the first hearing of a neighbour and every 120 s), verifies them against the origin's pinned identity key in `handle_route_frame()`, stores newer sequences in `s_route_table`, expires them after 5 minutes in `radio_task.c`, removes a neighbour's entry when it goes down, relays unicast DATA along the computed next hop with flood fallback (`message_receive.c`), and returns the table from `/api/routes` (`route_for_web` wired in `app_main.c`). This change updates the stale header comment in `mesh_route.h`, adds a `test_route.c` block that signs and encodes records for nodes 1–3, decodes/verifies them, rejects a wrong key and replayed sequence, checks the next-hop relay decision along the chain, and checks that expiry returns to flood fallback. `test_route` passes and `pio run` SUCCESS. No hardware run, so the ROUTE frame exchange and multi-hop relay over the radio are unverified on a board. |

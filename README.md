@@ -43,7 +43,7 @@ carries a status box. `PINOUT.md` is the full wiring sheet.
 - **Settings**: opens the node drawer with editable display name, radio
   frequency, power, key fingerprint, and admin controls.
 - **Admin sign-in** (optional; chat stays open to everyone on the AP): the first
-  admin account is created after a 3-second BOOT hold. After that, an admin can
+  admin account is created on the first sign-in. After that, an admin can
   add and remove users, change passwords, roles, enabled state and display
   names, open self-registration, set the session cap (4-8), and clear chat
   history. Passwords are salted and hashed in the browser; only the verifier is
@@ -88,8 +88,6 @@ RX Node 2345: Hello | TX *: Broadcast test
   - Hold 5 seconds: the onboard RGB LED stays off until 5 seconds, then turns
     green only. Release at or after 5 seconds to factory-reset the node.
   - Release before 5 seconds: no factory reset.
-  - Hold 3 seconds and release before 5: opens the first-admin claim window for
-    2 minutes. The LED stays off during this hold.
 - **RGB status LED (GPIO 48, onboard WS2812)**: used only for the green reset
   signal.
 - **DS3231 RTC (I2C, 0x68)**: wall-clock time for the display and message
@@ -105,7 +103,6 @@ RX Node 2345: Hello | TX *: Broadcast test
 - **microSD card (optional)**: CRC32-prefixed JSONL archive of all messages and
   diagnostics. Without a card, messaging and the flash ring still work; the
   node logs a warning.
-- **Serial history backup/restore**: copy history to and from the SD card.
 - **Factory reset**: clears NVS, the LittleFS broadcast ring, and SD history.
 
 ### Serial console (115200 baud)
@@ -120,10 +117,8 @@ RX Node 2345: Hello | TX *: Broadcast test
 | `radio power <dbm>` | Store a TX power (2-17), then reboot |
 | `identity` | Show the signing key in use |
 | `identity forget <node>` | Drop a peer pin so it re-pins |
-| `key set <64 hex>` | Store a shared encryption key, then reboot |
+| `key set <64 hex>` | Store a shared encryption key, then reboot (the radio stays off until a key is stored) |
 | `storage clear-gap` | Clear a handled persistence-gap marker |
-| `history backup` | Copy history to the SD card |
-| `history restore` | Restore history from the SD card |
 | `send <node> <text>` | Send a direct message |
 | `send * <text>` | Send a broadcast |
 
