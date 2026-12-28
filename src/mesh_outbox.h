@@ -58,12 +58,9 @@ typedef struct {
 
 void mesh_outbox_init(mesh_outbox_t *outbox);
 
-/* Queues one payload. A repeat of the same node and bytes is ignored; a full
- * queue drops its oldest entry to make room. */
-bool mesh_outbox_add(mesh_outbox_t *outbox, uint16_t node, const uint8_t *payload,
-                     size_t length, uint32_t now_ms);
-
-/* Same, remembering which message the entry is a retry of. */
+/* Queues one payload, remembering which message the entry is a retry of. A
+ * repeat of the same node and bytes is ignored; a full queue drops its oldest
+ * entry to make room. */
 bool mesh_outbox_add_id(mesh_outbox_t *outbox, uint16_t node, uint32_t message_id,
                         const uint8_t *payload, size_t length, uint32_t now_ms);
 

@@ -44,5 +44,13 @@ int main(void)
 
     assert(!mesh_relay_decide(NULL, 1).deliver);
     assert(mesh_relay_delay_ms(NULL) == 0);
+
+    /* Two relays of the same frame must not pick the same send time: the seeded
+     * base matches, the random spread must not. */
+    uint32_t base = mesh_relay_delay_ms(&frame);
+    assert(base + mesh_relay_jitter_ms(0) != base + mesh_relay_jitter_ms(1));
+    assert(mesh_relay_jitter_ms(7) == 7);
+    assert(mesh_relay_jitter_ms(MESH_RELAY_JITTER_MS + 3) == 3);
+    assert(mesh_relay_jitter_ms(UINT32_MAX) < MESH_RELAY_JITTER_MS);
     return 0;
 }

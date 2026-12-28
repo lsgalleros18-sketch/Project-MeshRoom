@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "mesh_node.h"
+#include "mesh_protocol.h"
 #include "mock_radio.h"
 
 #define NODES 6
@@ -75,7 +76,8 @@ static void seal_and_send(sim_node_t *node, mesh_v3_frame_t *frame)
     (void)mock_bus_radio()->send(bytes, length);
 }
 
-static void send_data(sim_node_t *node, uint16_t destination, uint8_t hop_limit, uint64_t seq)
+static void send_data_to(sim_node_t *node, uint16_t destination, uint8_t hop_limit,
+                         uint64_t seq, const char *to)
 {
     mesh_v3_frame_t frame = { .type = MESH_TYPE_DATA,
         .flags = destination ? 0 : MESH_V3_FLAG_BROADCAST,
@@ -83,10 +85,16 @@ static void send_data(sim_node_t *node, uint16_t destination, uint8_t hop_limit,
         .origin_hop_limit = hop_limit, .remaining_hops = hop_limit };
     uint8_t encoded[MESH_V3_MAX_PAYLOAD];
     size_t encoded_length = 0;
-    assert(mesh_v3_payload_encode("Tester", "hello mesh", encoded, sizeof encoded, &encoded_length));
+    assert(mesh_v3_payload_encode_to("Tester", "hello mesh", to, encoded, sizeof encoded,
+                                     &encoded_length));
     frame.payload_length = (uint8_t)encoded_length;
     memcpy(frame.payload, encoded, encoded_length);
     seal_and_send(node, &frame);
+}
+
+static void send_data(sim_node_t *node, uint16_t destination, uint8_t hop_limit, uint64_t seq)
+{
+    send_data_to(node, destination, hop_limit, seq, NULL);
 }
 
 static void send_ack(sim_node_t *node, uint16_t origin_node, uint64_t origin_seq)
@@ -381,8 +389,31 @@ static void test_twenty_nodes(void)
     assert(s_sim[0].delivered == 0);
 }
 
+/* A group frame is delivered once on this node, not once per account: the
+ * per-account fan-out called back into itself until the stack ran out. */
+static void test_group_delivers_once(void)
+{
+    assert(mesh_group_deliveries("#all") == 1);
+    assert(mesh_group_deliveries("#team") == 0);
+    assert(mesh_group_deliveries("alice@1234") == 0);
+    assert(mesh_group_deliveries(NULL) == 0);
+}
+
+/* A `#all` frame reaches every other node once. One entry per node is the
+ * whole fix: the old per-account fan-out could show it again per account. */
+static void test_group_frame_delivers_once(void)
+{
+    nodes_reset();
+    send_data_to(&s_sim[0], 0, 4, 700, "#all");
+    pump(400);
+    for (unsigned i = 1; i < s_count; ++i) assert(s_sim[i].delivered == 1);
+    assert(s_sim[0].delivered == 0);
+}
+
 int main(void)
 {
+    test_group_delivers_once();
+    test_group_frame_delivers_once();
     test_flood_chain();
     test_direct_and_ack();
     test_hop_limit_one();

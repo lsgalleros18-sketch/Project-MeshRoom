@@ -1,5 +1,7 @@
 #include "messaging/tx_pool.h"
 
+#include <string.h>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
@@ -25,6 +27,8 @@ tx_frame_t *tx_pool_alloc(tx_handle_t *handle)
 {
     if (!s_free_slots || !handle ||
         xQueueReceive(s_free_slots, handle, 0) != pdTRUE) return NULL;
+    /* Clear the slot so a stale relay flag cannot cancel a new frame. */
+    memset(&s_frames[*handle], 0, sizeof s_frames[*handle]);
     return &s_frames[*handle];
 }
 

@@ -81,6 +81,11 @@ bool mesh_data_payload_decode(const uint8_t *p, size_t n, mesh_data_view_t *out)
 }
 
 bool mesh_node_id_is_broadcast(const char *id) { return id && strcmp(id, MESH_BROADCAST_ID) == 0; }
+
+unsigned mesh_group_deliveries(const char *to)
+{
+    return to && strcmp(to, "#all") == 0 ? 1u : 0u;
+}
 bool mesh_node_id_equal(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }
 
 bool mesh_node_id_encode(const char *id, uint8_t out[MESH_NODE_ID_LEN])

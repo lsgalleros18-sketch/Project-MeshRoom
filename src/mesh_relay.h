@@ -23,4 +23,12 @@ bool mesh_relay_forward(mesh_v3_frame_t *frame, uint16_t self);
 /* Bounded, seeded by the frame identity so neighbours do not all repeat at once. */
 uint32_t mesh_relay_delay_ms(const mesh_v3_frame_t *frame);
 
+/* Widest random spread added to a relay delay. */
+#define MESH_RELAY_JITTER_MS 120u
+
+/* The spread a relay adds to its seeded delay, so two nodes relaying one frame
+ * do not transmit at the same moment. `random` is the caller's random word,
+ * which keeps this pure and host-tested. */
+uint32_t mesh_relay_jitter_ms(uint32_t random);
+
 #endif

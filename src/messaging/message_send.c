@@ -9,7 +9,6 @@
 #include "mesh_auth.h"
 #include "mesh_crypto.h"
 #include "mesh_node.h"
-#include "mesh_display.h"
 #include "persistence/counter_store.h"
 #include "persistence/keys.h"
 #include "protocol/protocol_handlers.h"
@@ -214,7 +213,6 @@ bool mesh_send(const char *destination, const char *to, const char *sender_name,
     xSemaphoreGive(s_manager_mutex);
     if (ok) snprintf(s_last_tx_msg, sizeof(s_last_tx_msg), "%s: %.*s",
                      destination, (int)length, payload ? (const char *)payload : "");
-    if (ok) mesh_display_refresh();
     if (ok && sent_id) *sent_id = (uint32_t)seq;
     if(ok&&error)*error=MESH_WEB_SEND_NONE;
     if (ok) printf("[TX] Queued DATA to %s, seq %u\n", destination, (unsigned)(uint32_t)seq);

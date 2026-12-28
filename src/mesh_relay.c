@@ -26,3 +26,8 @@ uint32_t mesh_relay_delay_ms(const mesh_v3_frame_t *frame)
     /* Spread relays over 50-300 ms so a flood does not collide on one slot. */
     return 50u + h % 251u;
 }
+
+uint32_t mesh_relay_jitter_ms(uint32_t random)
+{
+    return random % MESH_RELAY_JITTER_MS;
+}

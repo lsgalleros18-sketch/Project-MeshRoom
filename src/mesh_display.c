@@ -190,18 +190,21 @@ static void display_setup_screen(void)
     if (m) xSemaphoreGive(m);
 }
 
+/* One window and seven row writes per character. The old code drew each pixel
+ * with its own window command, about 40 SPI transactions per glyph, which made
+ * a full redraw take longer than the radio loop could spare. */
 static void draw_char(uint16_t x, uint16_t y, char ch, uint16_t fg, uint16_t bg)
 {
     if (ch < 32 || ch > 95) ch = '?';
     const uint8_t *g = font5x7[ch - 32];
-    for (int col = 0; col < 5; col++) {
-        uint8_t line = g[col];
-        for (int row = 0; row < 7; row++) {
-            uint16_t c = (line & (1 << row)) ? fg : bg;
-            fill_rect(x + col, y + row, 1, 1, c);
-        }
+    uint16_t row_pixels[6];
+    row_pixels[5] = bg; /* one column of spacing */
+    set_window(x, y, x + 5, y + 6);
+    for (int row = 0; row < 7; row++) {
+        for (int col = 0; col < 5; col++)
+            row_pixels[col] = (g[col] & (1 << row)) ? fg : bg;
+        lcd_data(row_pixels, sizeof row_pixels);
     }
-    fill_rect(x + 5, y, 1, 7, bg);
 }
 
 static void draw_text(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg)

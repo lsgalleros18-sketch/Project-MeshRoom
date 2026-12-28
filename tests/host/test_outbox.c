@@ -33,16 +33,16 @@ int main(void)
     assert(mesh_outbox_count(&outbox) == 0);
 
     /* Malformed entries are refused rather than stored. */
-    assert(!mesh_outbox_add(&outbox, 0, first, sizeof first, 0));
-    assert(!mesh_outbox_add(&outbox, 1234, first, 0, 0));
-    assert(!mesh_outbox_add(&outbox, 1234, first, MESH_V3_MAX_PAYLOAD + 1, 0));
-    assert(!mesh_outbox_add(NULL, 1234, first, sizeof first, 0));
+    assert(!mesh_outbox_add_id(&outbox, 0, 0, first, sizeof first, 0));
+    assert(!mesh_outbox_add_id(&outbox, 1234, 0, first, 0, 0));
+    assert(!mesh_outbox_add_id(&outbox, 1234, 0, first, MESH_V3_MAX_PAYLOAD + 1, 0));
+    assert(!mesh_outbox_add_id(NULL, 1234, 0, first, sizeof first, 0));
 
     /* A full queue drops its oldest entry to make room for the newest. */
     uint8_t entry[8];
     for (uint8_t i = 0; i < MESH_OUTBOX_SLOTS + 1; ++i) {
         payload(entry, sizeof entry, (uint8_t)(10 + i));
-        assert(mesh_outbox_add(&outbox, (uint16_t)(100 + i), entry, sizeof entry, 0));
+        assert(mesh_outbox_add_id(&outbox, (uint16_t)(100 + i), 0, entry, sizeof entry, 0));
     }
     assert(mesh_outbox_count(&outbox) == MESH_OUTBOX_SLOTS);
     assert(!mesh_outbox_take(&outbox, 100, 0, take, sizeof take, &take_length, &take_id)); /* oldest gone */
@@ -55,8 +55,8 @@ int main(void)
     uint8_t blob[MESH_OUTBOX_BLOB_MAX];
     payload(first, sizeof first, 7);
     payload(second, sizeof second, 9);
-    assert(mesh_outbox_add(&outbox, 1234, first, sizeof first, 0));
-    assert(mesh_outbox_add(&outbox, 4321, second, sizeof second, 0));
+    assert(mesh_outbox_add_id(&outbox, 1234, 0, first, sizeof first, 0));
+    assert(mesh_outbox_add_id(&outbox, 4321, 0, second, sizeof second, 0));
     size_t blob_length = mesh_outbox_serialize(&outbox, blob, sizeof blob, 0);
     assert(blob_length > 3);
     mesh_outbox_t loaded;
@@ -178,6 +178,56 @@ int main(void)
     assert(mesh_outbox_take(&loaded, 1234, 0, take, sizeof take, &take_length, &take_id));
     assert(take_id == 55 && take_length == sizeof first);
     assert(!mesh_outbox_stale(&loaded, MESH_OUTBOX_STALE_MS - 1, &oldest));
+
+    /* A blob restores the attempt count and age each record names. The second
+     * record repeats the first (same node and bytes), so it adds no slot and
+     * record order no longer matches slot order. */
+    uint8_t raw[3 + 3 * (13 + 8)];
+    size_t p = 0;
+    uint8_t pay1[8], pay2[8];
+    payload(pay1, sizeof pay1, 41);
+    payload(pay2, sizeof pay2, 42);
+    struct { uint16_t node; uint32_t id; uint8_t attempts; uint32_t age; const uint8_t *pay; } rows[] = {
+        {4321, 201, 2, 111, pay1}, {4321, 203, 3, 222, pay1}, {1234, 202, 1, 90, pay2}
+    };
+    raw[p++] = 0x42; raw[p++] = 4; raw[p++] = 3;
+    for (unsigned r = 0; r < 3; ++r) {
+        raw[p++] = (uint8_t)(rows[r].node & 0xFF); raw[p++] = (uint8_t)(rows[r].node >> 8);
+        for (unsigned b = 0; b < 4; ++b) raw[p++] = (uint8_t)(rows[r].id >> (8 * b));
+        raw[p++] = rows[r].attempts;
+        raw[p++] = 8; raw[p++] = 0;
+        for (unsigned b = 0; b < 4; ++b) raw[p++] = (uint8_t)(rows[r].age >> (8 * b));
+        memcpy(raw + p, rows[r].pay, 8); p += 8;
+    }
+    assert(mesh_outbox_load(&loaded, raw, p, 0));
+    assert(mesh_outbox_count(&loaded) == 2);
+    for (unsigned i = 0; i < MESH_OUTBOX_SLOTS; ++i) {
+        const mesh_outbox_entry_t *e = &loaded.entries[i];
+        if (!e->used) continue;
+        if (e->node == 4321) {
+            assert(e->message_id == 201 && e->attempts == 2 && e->age_ms == 111);
+        } else {
+            assert(e->node == 1234 && e->message_id == 202);
+            assert(e->attempts == 1 && e->age_ms == 90);
+        }
+    }
+
+    /* A single record lands in the free slot 0 and keeps its attempts and age:
+     * the stamp goes to the entry just added, not to a stale index. */
+    uint8_t one[3 + 13 + 8];
+    p = 0;
+    one[p++] = 0x42; one[p++] = 4; one[p++] = 1;
+    one[p++] = 0xE1; one[p++] = 0x03;                          /* node 993 */
+    one[p++] = 9; one[p++] = 0; one[p++] = 0; one[p++] = 0;    /* id 9 */
+    one[p++] = 4;                                              /* attempts */
+    one[p++] = 8; one[p++] = 0;
+    one[p++] = 0x4D; one[p++] = 0x01; one[p++] = 0; one[p++] = 0;   /* age 333 */
+    memcpy(one + p, pay1, 8); p += 8;
+    assert(mesh_outbox_load(&loaded, one, p, 7000));
+    assert(mesh_outbox_count(&loaded) == 1);
+    assert(loaded.entries[0].used && loaded.entries[0].node == 993);
+    assert(loaded.entries[0].attempts == 4 && loaded.entries[0].age_ms == 333);
+    assert(loaded.entries[0].stamp_ms == 7000 && !loaded.entries[1].used);
 
     return 0;
 }

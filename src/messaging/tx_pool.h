@@ -21,6 +21,10 @@ typedef struct {
     uint32_t local_handle;
     uint8_t type;
     bool awaiting_ack;
+    bool relay;     /* a relay copy: another node may have carried it already */
+    bool cancelled; /* dropped because the frame was heard again */
+    uint16_t origin_node; /* relay only: who first sent the frame */
+    uint32_t origin_seq;  /* relay only: its sequence low word */
     uint64_t due_ms; /* relay only: earliest time this frame may go out */
 } tx_frame_t;
 

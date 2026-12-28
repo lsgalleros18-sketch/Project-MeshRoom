@@ -260,6 +260,12 @@ static void radio_task(void *arg)
             case MESH_SCHED_BACKGROUND: selected = s_relay_queue; handle = relay_handle; item = relay_item; break;
             default: break;
         }
+        if (selected && item && item->cancelled) {
+            /* A relay copy that another node already carried: drop it. */
+            if (xQueueReceive(selected, &handle, 0) == pdTRUE) tx_pool_free(handle);
+            selected = NULL;
+            item = NULL;
+        }
         if (selected && item && airtime_fits(cost, item->length) &&
             xQueueReceive(selected, &handle, 0) == pdTRUE) {
             bool success = mesh_radio()->send(item->bytes, item->length);

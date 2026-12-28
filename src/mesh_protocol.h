@@ -71,6 +71,11 @@ typedef enum {
 
 bool mesh_node_id_valid(const char *id);
 bool mesh_node_id_is_broadcast(const char *id);
+
+/* How many times a group address is delivered on this node. One, always: the
+ * accounts here share one log, and a per-account fan-out would store and show
+ * the same message again for each of them. */
+unsigned mesh_group_deliveries(const char *to);
 bool mesh_node_id_equal(const char *a, const char *b);
 bool mesh_node_id_encode(const char *id, uint8_t out[MESH_NODE_ID_LEN]);
 bool mesh_node_id_numeric_valid(const char *id);

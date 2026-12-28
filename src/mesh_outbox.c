@@ -34,12 +34,6 @@ static void drop_first(mesh_outbox_t *outbox)
            sizeof outbox->entries[MESH_OUTBOX_SLOTS - 1]);
 }
 
-bool mesh_outbox_add(mesh_outbox_t *outbox, uint16_t node, const uint8_t *payload,
-                     size_t length, uint32_t now_ms)
-{
-    return mesh_outbox_add_id(outbox, node, 0, payload, length, now_ms);
-}
-
 bool mesh_outbox_add_id(mesh_outbox_t *outbox, uint16_t node, uint32_t message_id,
                         const uint8_t *payload, size_t length, uint32_t now_ms)
 {
@@ -252,9 +246,17 @@ bool mesh_outbox_load(mesh_outbox_t *outbox, const uint8_t *data, size_t length,
          * still becomes visibly old. A duplicate adds nothing and keeps the age
          * of the entry already held. */
         if (mesh_outbox_count(outbox) > before) {
-            mesh_outbox_entry_t *e = &outbox->entries[mesh_outbox_count(outbox) - 1];
-            e->attempts = attempts;
-            e->age_ms = age;
+            /* Find the entry just added: the count is not its slot index when
+             * the queue is not packed from zero, so the old count-1 lookup
+             * could stamp a different entry. */
+            for (unsigned j = 0; j < MESH_OUTBOX_SLOTS; ++j) {
+                mesh_outbox_entry_t *e = &outbox->entries[j];
+                if (!e->used || e->node != node || e->message_id != message_id ||
+                    e->length != size || memcmp(e->payload, data + p, size) != 0) continue;
+                e->attempts = attempts;
+                e->age_ms = age;
+                break;
+            }
         }
         p += size;
     }

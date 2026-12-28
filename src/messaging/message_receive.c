@@ -9,17 +9,13 @@
 #include <stdlib.h>
 #include "esp_timer.h"
 #include "mesh_node.h"
-#include "mesh_display.h"
 #include "mesh_web.h"
-#include "mesh_auth.h"
 #include "messaging/ack.h"
 #include "messaging/message_send.h"
 #include "persistence/mailbox_store.h"
 #include "persistence/outbox_store.h"
 #include "protocol/protocol_handlers.h"
 #include "protocol/relay.h"
-
-extern mesh_auth_t s_auth;
 
 static mesh_dedup_entry_t *s_dedup_entries;
 static uint32_t s_accepted_count;
@@ -69,38 +65,11 @@ static bool _is_group_addr(const char *to)
     return to && to[0] == '#';
 }
 
-static void _deliver_to_group(const char *to, uint16_t origin, mesh_data_view_t *message,
-                              uint32_t message_id)
+/* One history entry per received message. All accounts on this node share the
+ * log, so a group message is stored and delivered once. */
+static void deliver_to_web(uint16_t origin, uint16_t destination, const char *to,
+                           const mesh_data_view_t *message, uint32_t message_id)
 {
-    /* #all → deliver to every enabled account on this node. */
-    if (strcmp(to, "#all") == 0) {
-        for (unsigned i = 0; i < MESH_AUTH_MAX_USERS; ++i) {
-            const mesh_auth_user_t *u = mesh_auth_user_at(&s_auth, i);
-            if (u && u->used && u->enabled) {
-                /* caller will mesh_web_incoming etc */
-                /* store in mailbox for the account, then deliver */
-                deliver_message(origin, s_self_node, message, message_id);
-            }
-        }
-        return;
-    }
-    /* named group `#name` → for now drop silently; membership tables
-     * can be added later. A node without the matching NVS entry simply
-     * never sees the message. */
-}
-
-static void deliver_message(uint16_t origin, uint16_t destination, mesh_data_view_t *message,
-                            uint32_t message_id)
-{
-    /* Group-addressed messages: fan out to local members first. */
-    char to[MESH_V3_MAX_TO_BYTES + 1] = "";
-    if (message->to && message->to_length) {
-        memcpy(to, message->to, message->to_length); to[message->to_length] = 0;
-    }
-    if (_is_group_addr(to)) {
-        _deliver_to_group(to, origin, message, message_id);
-        return;
-    }
     char source[6], destination_id[6];
     char name[MESH_V3_MAX_NAME_BYTES + 1], text[MESH_V3_MAX_TEXT_BYTES + 1];
     node_string(origin, source);
@@ -109,6 +78,33 @@ static void deliver_message(uint16_t origin, uint16_t destination, mesh_data_vie
     memcpy(name, message->name, message->name_length); name[message->name_length] = 0;
     memcpy(text, message->text, message->text_length); text[message->text_length] = 0;
     mesh_web_incoming(source, destination_id, to, name, text, message_id);
+}
+
+static void _deliver_to_group(const char *to, uint16_t origin, mesh_data_view_t *message,
+                              uint32_t message_id)
+{
+    /* The old fan-out called deliver_message() per account; that found the
+     * group address again and recursed until the stack ran out. One delivery
+     * per node is both correct and bounded. */
+    if (mesh_group_deliveries(to) == 1)
+        deliver_to_web(origin, s_self_node, to, message, message_id);
+    /* named group `#name` → for now drop silently; membership tables
+     * can be added later. A node without the matching NVS entry simply
+     * never sees the message. */
+}
+
+static void deliver_message(uint16_t origin, uint16_t destination, mesh_data_view_t *message,
+                            uint32_t message_id)
+{
+    char to[MESH_V3_MAX_TO_BYTES + 1] = "";
+    if (message->to && message->to_length) {
+        memcpy(to, message->to, message->to_length); to[message->to_length] = 0;
+    }
+    if (_is_group_addr(to)) {
+        _deliver_to_group(to, origin, message, message_id);
+        return;
+    }
+    deliver_to_web(origin, destination, to, message, message_id);
 }
 
 static bool hold_envelope(uint16_t node, uint32_t message_id, const uint8_t *payload,
@@ -166,7 +162,6 @@ static void handle_data_frame(const mesh_v3_frame_t *frame, int rssi_dbm)
                  (unsigned)frame->origin_node, (int)message.text_length,
                  message.text ? (const char *)message.text : "");
         s_last_rssi = rssi_dbm;
-        mesh_display_refresh();
         deliver_message(frame->origin_node, frame->destination_node, &message,
                         (uint32_t)frame->origin_seq);
         /* Keep a copy for this node's own accounts. Relayed mail is not
@@ -198,10 +193,12 @@ static void handle_data_frame(const mesh_v3_frame_t *frame, int rssi_dbm)
 static void observe_origin(const mesh_v3_frame_t *frame, int rssi_dbm)
 {
     if (frame->origin_node == 0 || frame->origin_node == s_self_node) return;
-    bool was_new = (mesh_neighbour_find(&s_neighbours, frame->origin_node) == NULL);
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    /* The lookup and the update must sit under the same lock, or a neighbour
+     * can be inserted between them and be announced twice. */
     xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
-    (void)mesh_neighbour_observe(&s_neighbours, frame->origin_node, rssi_dbm, 0,
-                                 (uint32_t)(esp_timer_get_time() / 1000));
+    bool was_new = (mesh_neighbour_find(&s_neighbours, frame->origin_node) == NULL);
+    (void)mesh_neighbour_observe(&s_neighbours, frame->origin_node, rssi_dbm, 0, now_ms);
     xSemaphoreGive(s_neighbour_mutex);
     /* First time we hear this neighbour: announce ourselves and our route
      * record now instead of waiting for the 120 s timer, and prompt it to
@@ -223,7 +220,6 @@ static void observe_origin(const mesh_v3_frame_t *frame, int rssi_dbm)
     uint8_t queued[MESH_V3_MAX_PAYLOAD];
     size_t queued_length = 0;
     uint32_t queued_id = 0;
-    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (!outbox_query_node(frame->origin_node, true) &&
         outbox_take(frame->origin_node, now_ms, queued, sizeof queued,
                     &queued_length, &queued_id)) {
@@ -274,6 +270,9 @@ void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_dbm)
     /* This node is on the air again: retry a read receipt it may have missed. */
     mailbox_resend_pending_receipt(frame.origin_node);
     observe_origin(&frame, rssi_dbm);
+    /* Heard again, so another node carried it: drop our queued relay of the
+     * same frame instead of sending the flood a second time. */
+    relay_cancel(frame.origin_node, (uint32_t)frame.origin_seq);
 
     /* Another device answering to our node id shares our prefix and counter
      * space, so its frames are indistinguishable from ours. Drop them: they
