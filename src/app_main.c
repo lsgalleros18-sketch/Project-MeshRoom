@@ -69,6 +69,8 @@ void app_main(void)
     esp_err_t web_result=mesh_web_start(&boot_state,s_node_id,s_display_name);
     if(web_result!=ESP_OK){printf("[FATAL] Web and identity startup failed: %s\n",esp_err_to_name(web_result));return;}
     reset_button_task_start();
+    esp_err_t storage_result=mesh_storage_init(mesh_web_boot_id());
+    if(storage_result!=ESP_OK)printf("[WARN] Persistent storage unavailable: %s; LoRa messaging remains enabled.\n",esp_err_to_name(storage_result));
     if(boot_state!=MESH_BOOT_CONFIGURED){
         printf("[SETUP] Radio disabled. AP: MeshRoom at 192.168.4.1. Join and configure this node.\n");
         mesh_display_init();
@@ -92,9 +94,6 @@ void app_main(void)
     outbox_load();
     mailbox_load();
     if (!receive_init()) { printf("[FATAL] Could not allocate the duplicate cache.\n"); return; }
-
-    esp_err_t storage_result=mesh_storage_init(mesh_web_boot_id());
-    if(storage_result!=ESP_OK)printf("[WARN] Persistent storage unavailable: %s; LoRa messaging remains enabled.\n",esp_err_to_name(storage_result));
 
     /* Optional debug/status display. No-op when MESH_DEBUG_DISPLAY is 0.
      * Refreshes itself on a timer; no one-shot status here. */
