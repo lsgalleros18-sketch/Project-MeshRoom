@@ -403,13 +403,6 @@ esp_err_t mesh_web_factory_reset_physical(void)
 /* ---- accounts and sessions (MASTERLIST section 8) ---- */
 mesh_auth_t s_auth;
 
-const uint8_t *mesh_web_account_salt(const char *name)
-{
-    if (!name) return NULL;
-    mesh_auth_user_t *user = mesh_auth_find(&s_auth, name);
-    return user ? user->salt : NULL;
-}
-
 static uint32_t auth_now_ms(void){return (uint32_t)(esp_timer_get_time()/1000);}
 /* Unknown names get a normal-looking challenge with a salt derived from a
  * per-boot secret, so the salt is stable for the name during a boot and does
@@ -875,9 +868,11 @@ static esp_err_t auth_cap_handler(httpd_req_t *r)
     char *end=NULL;unsigned long cap=strtoul(value,&end,10);
     if(!end||*end||cap<4||cap>MESH_AUTH_MAX_SESSIONS)return send_status_json(r,400,"Bad Request","{\"error\":\"cap_out_of_range\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    unsigned previous=s_auth.cap;
     unsigned applied=mesh_auth_set_cap(&s_auth,(unsigned)cap);
     nvs_handle_t h=0;esp_err_t e=nvs_open(NVS_NS,NVS_READWRITE,&h);
     if(e==ESP_OK){e=nvs_set_u8(h,"session_cap",(uint8_t)applied);if(e==ESP_OK)e=nvs_commit(h);nvs_close(h);}
+    if(e!=ESP_OK)(void)mesh_auth_set_cap(&s_auth,previous);
     xSemaphoreGive(s_storage_lock);
     if(e!=ESP_OK){ESP_LOGE(TAG,"session cap persistence failed: %s",esp_err_to_name(e));return send_json(r,500,"{\"error\":\"storage_write_failed\"}");}
     char json[48];snprintf(json,sizeof json,"{\"ok\":true,\"cap\":%u}",applied);
@@ -1055,7 +1050,7 @@ static esp_err_t time_set_handler(httpd_req_t *r)
     while (*p == ' ' || *p == ':' || *p == '\t') ++p;
     char *end = NULL;
     unsigned long long epoch = strtoull(p, &end, 10);
-    if (end == p || epoch < 1577836800ULL || epoch > 4102444800ULL)
+    if (end == p || epoch < 1577836800ULL || epoch >= 4102444800ULL)
         return send_json(r, 400, "{\"error\":\"invalid_time\"}");
     /* With an RTC present the write must succeed before the software clock moves;
      * without one the phone-provided clock is all there is. */

@@ -178,7 +178,7 @@ bool pin_forget(uint16_t node)
     if (nvs_open("meshroom", NVS_READWRITE, &h) != ESP_OK) return false;
     char key[12]; snprintf(key, sizeof key, "pk%u", (unsigned)node);
     esp_err_t e = nvs_erase_key(h, key);
-    (void)nvs_commit(h);
+    if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     return e == ESP_OK;
 }

@@ -144,7 +144,7 @@ mesh_auth_result_t mesh_auth_login_station(mesh_auth_t *auth, const char *name, 
 mesh_auth_result_t mesh_auth_login(mesh_auth_t *auth, const char *name, const uint8_t proof[32],
                                    const uint8_t token[16], uint32_t now_ms, unsigned *queue_position);
 /* True while this station is locked out for this name; retry_ms gets the wait. */
-bool mesh_auth_login_locked(const mesh_auth_t *auth, const char *name, uint32_t station,
+bool mesh_auth_login_locked(mesh_auth_t *auth, const char *name, uint32_t station,
                             uint32_t now_ms, uint32_t *retry_ms);
 
 /* True when the token names a live session; refreshes its idle timer. */

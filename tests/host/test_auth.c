@@ -153,6 +153,7 @@ int main(void)
     mesh_auth_t stations;
     mesh_auth_init(&stations, 7);
     add(&stations, "admin", 1, true);
+    add(&stations, "bob", 2, true);
     for (uint32_t i = 0; i < 4; ++i)
         assert(login_station(&stations, "admin", 1, 0, 1, 2000 + i, 1, &pos) == MESH_AUTH_BAD);
     assert(login_station(&stations, "admin", 1, 0, 1, 2005, 1, &pos) == MESH_AUTH_LOCKED);
@@ -167,6 +168,18 @@ int main(void)
         assert(login_station(&stations, "ghost", 1, 0, 1, 3000 + i, 3, &pos) == MESH_AUTH_BAD);
     assert(login_station(&stations, "ghost", 1, 0, 1, 3004, 3, &pos) == MESH_AUTH_LOCKED);
     assert(login_station(&stations, "ghost", 1, 0, 2, 3005, 3, &pos) == MESH_AUTH_BAD);
+    /* Heavier failure traffic on other names must not evict the active lock. */
+    for (uint32_t i = 0; i < MESH_AUTH_FAIL_SLOTS + 2; ++i) {
+        char other[16];
+        snprintf(other, sizeof other, "other%u", (unsigned)i);
+        assert(login_station(&stations, other, 1, 0, 1, 4000 + i, 4, &pos) == MESH_AUTH_BAD);
+    }
+    assert(login_station(&stations, "admin", 1, 1, 1, 4000, 2, &pos) == MESH_AUTH_LOCKED);
+    /* A disabled account fails and locks like a wrong password, not silently. */
+    assert(mesh_auth_set_enabled(&stations, "admin", false));
+    for (uint32_t i = 0; i < 4; ++i)
+        assert(login_station(&stations, "admin", 1, 1, 2, 5000 + i, 2, &pos) == MESH_AUTH_BAD);
+    assert(login_station(&stations, "admin", 1, 1, 2, 5004, 2, &pos) == MESH_AUTH_LOCKED);
 
     /* A proof is good once: the challenge is consumed even when it fails. */
     uint8_t bsalt[16];

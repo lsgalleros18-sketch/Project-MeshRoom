@@ -40,8 +40,7 @@ bool mesh_identity_observe(mesh_identity_table_t *table, uint16_t node,
     if (!slot) return false;
     memset(slot, 0, sizeof *slot);
     slot->used = true;
-    /* A later unsigned announcement drops the verification: the claim is only
-     * as good as the newest record for it. */
+    /* A verified entry keeps its status against a later unverified record. */
     slot->verified = verified;
     slot->node = node;
     memcpy(slot->user, user, length);

@@ -221,14 +221,18 @@ static mesh_auth_fail_t *fail_lookup(mesh_auth_t *auth, const char *name, uint32
 
 static mesh_auth_fail_t *fail_get(mesh_auth_t *auth, const char *name, uint32_t station, uint32_t now_ms)
 {
-    mesh_auth_fail_t *slot = NULL, *oldest = NULL;
+    mesh_auth_fail_t *slot = NULL, *oldest = NULL, *any = NULL;
     for (unsigned i = 0; i < MESH_AUTH_FAIL_SLOTS; ++i) {
         mesh_auth_fail_t *e = &auth->failures[i];
         if (e->used && e->station == station && strcmp(e->name, name) == 0) return e;
         if (!e->used && !slot) slot = e;
-        if (e->used && (!oldest || (int32_t)(e->last_ms - oldest->last_ms) < 0)) oldest = e;
+        if (!e->used) continue;
+        if (!any || (int32_t)(e->last_ms - any->last_ms) < 0) any = e;
+        /* Never drop an active lock just to make room for another name. */
+        if (e->lock_until && (int32_t)(now_ms - e->lock_until) < 0) continue;
+        if (!oldest || (int32_t)(e->last_ms - oldest->last_ms) < 0) oldest = e;
     }
-    if (!slot) slot = oldest;
+    if (!slot) slot = oldest ? oldest : any;
     memset(slot, 0, sizeof *slot);
     slot->used = true;
     slot->station = station;
@@ -255,11 +259,11 @@ static mesh_auth_result_t fail_record(mesh_auth_fail_t *fail, uint32_t now_ms)
     return MESH_AUTH_BAD;
 }
 
-bool mesh_auth_login_locked(const mesh_auth_t *auth, const char *name, uint32_t station,
+bool mesh_auth_login_locked(mesh_auth_t *auth, const char *name, uint32_t station,
                             uint32_t now_ms, uint32_t *retry_ms)
 {
     if (!auth || !name) return false;
-    mesh_auth_fail_t *fail = fail_lookup((mesh_auth_t *)auth, name, station);
+    mesh_auth_fail_t *fail = fail_lookup(auth, name, station);
     if (!fail || !fail->lock_until || (int32_t)(now_ms - fail->lock_until) >= 0) return false;
     if (retry_ms) *retry_ms = fail->lock_until - now_ms;
     return true;
@@ -413,8 +417,8 @@ mesh_auth_result_t mesh_auth_login_station(mesh_auth_t *auth, const char *name, 
     mesh_auth_fail_t *fail = fail_lookup(auth, name, station);
     if (fail && fail->lock_until && (int32_t)(now_ms - fail->lock_until) < 0) return MESH_AUTH_LOCKED;
     mesh_auth_user_t *user = mesh_auth_find(auth, name);
-    if (!user) return fail_record(fail_get(auth, name, station, now_ms), now_ms);
-    if (!user->enabled) return MESH_AUTH_BAD;
+    if (!user || !user->enabled)
+        return fail_record(fail_get(auth, name, station, now_ms), now_ms);
     if (!user->challenge_live) return MESH_AUTH_NO_CHALLENGE;
     user->challenge_live = false;
     uint8_t expected[32];

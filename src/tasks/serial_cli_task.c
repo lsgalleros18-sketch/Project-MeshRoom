@@ -181,7 +181,7 @@ static void process_serial_line(char *line)
             if (pin_forget((uint16_t)node))
                 printf("[IDENTITY] Pin cleared; node %u re-pins on its next signed record.\n", (unsigned)node);
             else
-                printf("[IDENTITY] No pin stored for node %u.\n", (unsigned)node);
+                printf("[IDENTITY] Pin not cleared for node %u (no pin or NVS error).\n", (unsigned)node);
             return;
         }
         char fingerprint[9];
