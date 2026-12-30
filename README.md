@@ -149,6 +149,7 @@ RX Node 2345: Hello | TX *: Broadcast test
 | `radio freq <hz>` | Store a frequency (433000000-434790000), then reboot |
 | `radio power <dbm>` | Store a TX power (2-17), then reboot |
 | `identity` | Show the signing key in use |
+| `identity pins` | List pinned nodes and key fingerprints |
 | `identity forget <node>` | Drop a peer pin so it re-pins |
 | `key set <64 hex>` | Store a shared encryption key, then reboot (the radio stays off until a key is stored) |
 | `storage clear-gap` | Clear a handled persistence-gap marker |
@@ -251,7 +252,7 @@ from the web UI, but that keeps node identity and accounts.
   `POST /api/time`.
 - **Messaging**: `POST /api/send`, `POST /api/name` (signed in).
 - **Setup**: `POST /api/setup` (unconfigured node only; admin `user`, `salt`,
-  `verifier` are required).
+  `verifier` are optional: send all three or leave them empty).
 - **Mesh view**: `GET /api/neighbours`, `GET /api/routes`, `GET /api/radio`
   (signed in).
 - **Storage**: `GET /api/storage/test`, `POST /api/storage/test`,
@@ -282,7 +283,7 @@ transport table, RTOS-free state machines (BOOT hold/reset, schedule, RTC,
 neighbour cache, outbox), and a six-node network simulation (flood, relay, hop
 limit, loss, duplication, tamper, replay). Browser tests (`bun test` in
 `tests/browser`) cover the full-screen sign-in gate, 401 when signed out,
-session waiting, logout data clearing, setup with a required admin, account
+session waiting, logout data clearing, setup with the optional admin, account
 registration, reply routing to the sender account and the recipient picker.
 A firmware build is not a test pass.
 
@@ -295,7 +296,8 @@ CI runs the same suite on Linux and a fresh firmware build on every push.
 ## Known gaps
 
 - Frames are encrypted with a shared key stored in NVS; with no stored key the
-  radio stays off. Per-mesh key provisioning and rotation are not implemented.
+  radio stays off. Key provisioning and rotation are manual: run `key set <64
+  hex>` on every node and compare the printed fingerprint.
 - The outbox and the recipient mailbox are NVS blobs with fixed slot counts, so
   both are bounded rather than RAM-only; a queue that overflows drops its oldest
   entry, and mail expiry is measured against uptime, so it is re-armed on boot

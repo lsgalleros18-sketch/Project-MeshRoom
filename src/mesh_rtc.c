@@ -42,6 +42,15 @@ static bool rtc_ready(void)
     return s_present;
 }
 
+#define MESH_RTC_STATUS_REG 0x0F
+#define MESH_RTC_STATUS_OSF 0x80
+
+static bool rtc_read_regs(uint8_t reg, uint8_t *buf, size_t len)
+{
+    if (i2c_master_transmit(s_device, &reg, 1, MESH_RTC_TIMEOUT_MS) != ESP_OK) return false;
+    return i2c_master_receive(s_device, buf, len, MESH_RTC_TIMEOUT_MS) == ESP_OK;
+}
+
 bool mesh_rtc_present(void)
 {
     return rtc_ready();
@@ -55,16 +64,27 @@ bool mesh_rtc_write(uint32_t epoch)
     uint8_t buffer[8];
     buffer[0] = 0;
     for (unsigned i = 0; i < 7; ++i) buffer[i + 1] = regs[i];
-    return i2c_master_transmit(s_device, buffer, sizeof buffer, MESH_RTC_TIMEOUT_MS) == ESP_OK;
+    if (i2c_master_transmit(s_device, buffer, sizeof buffer, MESH_RTC_TIMEOUT_MS) != ESP_OK)
+        return false;
+    /* Clear the oscillator-stop flag so the next boot trusts the new time. */
+    uint8_t status = 0;
+    if (!rtc_read_regs(MESH_RTC_STATUS_REG, &status, 1)) return false;
+    if ((status & MESH_RTC_STATUS_OSF) == 0) return true;
+    uint8_t clear[2] = { MESH_RTC_STATUS_REG, (uint8_t)(status & ~MESH_RTC_STATUS_OSF) };
+    return i2c_master_transmit(s_device, clear, sizeof clear, MESH_RTC_TIMEOUT_MS) == ESP_OK;
 }
 
 bool mesh_rtc_read(uint32_t *epoch)
 {
     if (!epoch) return false;
-    if (!rtc_ready()) return false;
-    uint8_t reg = 0, regs[7];
-    if (i2c_master_transmit(s_device, &reg, 1, MESH_RTC_TIMEOUT_MS) != ESP_OK) return false;
-    if (i2c_master_receive(s_device, regs, sizeof regs, MESH_RTC_TIMEOUT_MS) != ESP_OK) return false;
+    if (!rtc_ready() || !s_device) return false;
+    uint8_t regs[7], status = 0;
+    if (!rtc_read_regs(0, regs, sizeof regs)) return false;
+    if (!rtc_read_regs(MESH_RTC_STATUS_REG, &status, 1)) return false;
+    if (status & MESH_RTC_STATUS_OSF) {
+        ESP_LOGW(TAG, "DS3231 oscillator was stopped; time ignored until set");
+        return false;
+    }
     if (!mesh_rtc_epoch_from_regs(regs, epoch)) {
         ESP_LOGW(TAG, "DS3231 returned an invalid date; ignored");
         return false;

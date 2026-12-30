@@ -93,11 +93,13 @@ static inline uint32_t mesh_rtc_advance(uint32_t epoch, uint64_t base_us, uint64
     return epoch + (uint32_t)((now_us - base_us) / 1000000u);
 }
 
-/* Reads the clock once; false when the part is absent or the date is invalid. */
+/* Reads the clock once; false when the part is absent, the oscillator stopped
+ * (OSF set), or the date is invalid. */
 bool mesh_rtc_read(uint32_t *epoch);
 /* True when a DS3231 answers on the I2C bus. */
 bool mesh_rtc_present(void);
-/* Writes regs 0..6 in one burst; false when the part is absent or the write fails. */
+/* Writes regs 0..6 in one burst and clears OSF; false when the part is absent
+ * or a transfer fails. */
 bool mesh_rtc_write(uint32_t epoch);
 
 #endif

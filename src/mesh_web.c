@@ -627,8 +627,10 @@ static esp_err_t login_handler(httpd_req_t *r)
     uint8_t proof[32],token[16];if(!auth_hex_decode(proof_hex,proof,sizeof proof))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     esp_fill_random(token,sizeof token);
     unsigned position=0;mesh_auth_result_t res;
+    uint32_t station=peer_station(r),now=auth_now_ms(),locked_ms=0;
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
-    res=mesh_auth_login_station(&s_auth,name,proof,token,peer_station(r),auth_now_ms(),&position);
+    res=mesh_auth_login_station(&s_auth,name,proof,token,station,now,&position);
+    if(res==MESH_AUTH_LOCKED)(void)mesh_auth_login_locked(&s_auth,name,station,now,&locked_ms);
     xSemaphoreGive(s_storage_lock);
     if(res==MESH_AUTH_OK){
         char token_hex[MESH_AUTH_TOKEN_CHARS+1];auth_hex_encode(token,sizeof token,token_hex);
@@ -640,7 +642,7 @@ static esp_err_t login_handler(httpd_req_t *r)
     }
     if(res==MESH_AUTH_QUEUED){char json[64];snprintf(json,sizeof json,"{\"error\":\"queued\",\"position\":%u}",position);return send_status_json(r,202,"Accepted",json);}
     if(res==MESH_AUTH_FULL)return send_status_json(r,503,"Service Unavailable","{\"error\":\"login_queue_full\"}");
-    if(res==MESH_AUTH_LOCKED){char value[16],json[96];snprintf(value,sizeof value,"%u",(unsigned)(MESH_AUTH_LOCK_MS/1000));httpd_resp_set_hdr(r,"Retry-After",value);snprintf(json,sizeof json,"{\"error\":\"locked\",\"retry_after_s\":%u}",(unsigned)(MESH_AUTH_LOCK_MS/1000));return send_status_json(r,423,"Locked",json);}
+    if(res==MESH_AUTH_LOCKED){unsigned wait=(locked_ms?(locked_ms+999u)/1000u:(MESH_AUTH_LOCK_MS/1000u));if(!wait)wait=1;char value[16],json[96];snprintf(value,sizeof value,"%u",wait);httpd_resp_set_hdr(r,"Retry-After",value);snprintf(json,sizeof json,"{\"error\":\"locked\",\"retry_after_s\":%u}",wait);return send_status_json(r,423,"Locked",json);}
     if(res==MESH_AUTH_NO_CHALLENGE)return send_status_json(r,409,"Conflict","{\"error\":\"challenge_required\"}");
     ESP_LOGW(TAG,"failed login for user %.16s",name);
     return send_status_json(r,401,"Unauthorized","{\"error\":\"invalid_credentials\"}");
