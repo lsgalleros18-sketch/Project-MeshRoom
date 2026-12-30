@@ -89,16 +89,21 @@ void identity_key_load(void)
 {
     nvs_handle_t h = 0;
     size_t n = sizeof s_id_priv;
-    bool stored = false;
+    bool stored = false, generated = false;
     if (nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK) {
-        stored = nvs_get_blob(h, "id_priv", s_id_priv, &n) == ESP_OK && n == sizeof s_id_priv;
-        if (!stored) {
+        esp_err_t e = nvs_get_blob(h, "id_priv", s_id_priv, &n);
+        if (e == ESP_OK && n == sizeof s_id_priv) {
+            stored = true;
+        } else if (e == ESP_ERR_NVS_NOT_FOUND) {
+            /* Only a missing key creates one; a read error must not replace
+             * it and break every peer pin. */
             for (size_t i = 0; i < sizeof s_id_priv; i += 4) {
                 uint32_t random = esp_random();
                 memcpy(s_id_priv + i, &random, 4);
             }
             stored = nvs_set_blob(h, "id_priv", s_id_priv, sizeof s_id_priv) == ESP_OK &&
                      nvs_commit(h) == ESP_OK;
+            generated = stored;
         }
         nvs_close(h);
     }
@@ -110,7 +115,7 @@ void identity_key_load(void)
     }
     char fingerprint[9];
     pubkey_fingerprint(s_id_pub, fingerprint);
-    printf("[IDENTITY] Signing key %s%s\n", fingerprint, stored ? "" : " (newly generated)");
+    printf("[IDENTITY] Signing key %s%s\n", fingerprint, generated ? " (newly generated)" : "");
 }
 
 bool identity_ready(void) { return s_id_ready; }

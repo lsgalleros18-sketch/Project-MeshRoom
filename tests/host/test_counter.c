@@ -124,6 +124,15 @@ static void test_nonce_prefix(void)
     uint32_t missing_prefix = fresh_boot();
     assert(missing_prefix != missing_nonce && host_nvs_has("nonce_prefix"));
 
+    /* A stored zero nonce_next is corruption: rotate the prefix instead of
+     * restarting the nonce under the old prefix. */
+    host_nvs_reset();
+    uint32_t base = fresh_boot();
+    host_nvs_put_u64("nonce_next", 0);
+    uint32_t zeroed = fresh_boot();
+    assert(zeroed != base);
+    assert(next_nonce() != 0);
+
     /* Failure to save the new prefix or its commit keeps the radio off. */
     host_nvs_reset();
     counter_store_init();

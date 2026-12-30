@@ -31,8 +31,9 @@ void counter_store_init(void)
     s_ready = false;
 }
 
-/* Only NOT_FOUND means a fresh counter. Zero is treated as the first value,
- * never as permission to hand out 0. */
+/* Only NOT_FOUND means a fresh counter. Zero is treated as a fresh start
+ * (a zero nonce_next also rotates the prefix), never as permission to hand
+ * out 0. */
 static esp_err_t read_stored(nvs_handle_t h, const char *key, uint64_t *stored,
                              bool *missing)
 {
@@ -43,7 +44,10 @@ static esp_err_t read_stored(nvs_handle_t h, const char *key, uint64_t *stored,
         return ESP_OK;
     }
     if (e != ESP_OK) return e;
-    if (*stored == 0) *stored = 1;
+    if (*stored == 0) {
+        *stored = 1;
+        if (missing) *missing = true;
+    }
     return ESP_OK;
 }
 

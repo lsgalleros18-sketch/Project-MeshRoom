@@ -196,19 +196,16 @@ static void radio_task(void *arg)
         static uint32_t s_replay_save_ms;
         if ((int32_t)(now_ms - s_replay_save_ms) >= 60000) {
             s_replay_save_ms = now_ms;
-            size_t sz = MESH_REPLAY_BLOB_SIZE;
-            if (sz) {
-                uint8_t *buf = malloc(sz);
-                if (buf && mesh_replay_table_store(&s_node.replay, buf, sz) == sz) {
-                    nvs_handle_t h;
-                    if (nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK) {
-                        (void)nvs_set_blob(h, "replay_tbl", buf, sz);
-                        (void)nvs_commit(h);
-                        nvs_close(h);
-                    }
+            uint8_t *buf = malloc(MESH_REPLAY_BLOB_SIZE);
+            if (buf && mesh_replay_table_store(&s_node.replay, buf, MESH_REPLAY_BLOB_SIZE) == MESH_REPLAY_BLOB_SIZE) {
+                nvs_handle_t h;
+                if (nvs_open("meshroom", NVS_READWRITE, &h) == ESP_OK) {
+                    (void)nvs_set_blob(h, "replay_tbl", buf, MESH_REPLAY_BLOB_SIZE);
+                    (void)nvs_commit(h);
+                    nvs_close(h);
                 }
-                free(buf);
             }
+            free(buf);
         }
 
         if ((int32_t)(now_ms - hello_due_ms) >= 0) {
