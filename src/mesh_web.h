@@ -31,16 +31,21 @@ typedef uint32_t (*mesh_web_airtime_t)(uint32_t airtime_ms);
 void mesh_web_set_airtime_source(mesh_web_airtime_t source);
 esp_err_t mesh_web_factory_reset_physical(void);
 typedef enum {MESH_WEB_SEND_NONE,MESH_WEB_SEND_PENDING_FULL,MESH_WEB_SEND_QUEUE_FULL,MESH_WEB_SEND_INTERNAL,MESH_WEB_SEND_UNKNOWN_RECIPIENT} mesh_web_send_error_t;
-/* `name` is the signed-in account's display name, or NULL/empty to send under
- * the node's own name; `to` names the account on the destination node, or is
- * NULL/empty for a node-wide message. */
-typedef bool (*mesh_web_sender_t)(const char *destination, const char *to, const char *name, const uint8_t *text, size_t length, uint32_t handle, uint32_t *message_id, mesh_web_send_error_t *error);
+/* `name` is the signed-in account's display name (or username); `account` is
+ * the username carried in the payload; `to` names the destination account. */
+typedef bool (*mesh_web_sender_t)(const char *destination, const char *to, const char *name, const char *account, const uint8_t *text, size_t length, uint32_t handle, uint32_t *message_id, mesh_web_send_error_t *error);
 void mesh_web_set_sender(mesh_web_sender_t sender);
 uint32_t mesh_web_reserve_outbound(const char *destination, const char *to, const char *text, const char *name, const char *owner);
 bool mesh_web_bind_outbound(uint32_t handle, uint32_t message_id, bool broadcast);
 void mesh_web_cancel_outbound(uint32_t handle);
 void mesh_web_finalize_outbound(uint32_t handle);
-void mesh_web_incoming(const char *source, const char *destination, const char *to, const char *name, const char *text, uint32_t message_id);
+/* Known accounts for the recipient picker: local accounts plus verified peers. */
+#define MESH_WEB_ACCOUNTS_KNOWN_MAX 32
+typedef struct { uint16_t node; char user[MESH_V3_MAX_TO_BYTES + 1]; char display[MESH_AUTH_DISPLAY]; } mesh_web_account_t;
+typedef size_t (*mesh_web_accounts_t)(mesh_web_account_t *out, size_t capacity);
+void mesh_web_set_accounts_source(mesh_web_accounts_t source);
+void mesh_web_incoming(const char *source, const char *destination, const char *to, const char *from, const char *name, const char *text, uint32_t message_id);
+/* Live link-state records, supplied by the radio task. */
 /* The accounts table is read by the receiver for group delivery. */
 extern mesh_auth_t s_auth;
 /* A peer confirmed it read one of our messages (READ mailbox frame). */

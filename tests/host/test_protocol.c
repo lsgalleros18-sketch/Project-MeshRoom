@@ -41,13 +41,13 @@ int main(void) {
     memset(v3_text120, 'b', 120); v3_text120[120] = 0;
     memset(v3_text121, 'b', 121); v3_text121[121] = 0;
     uint8_t v3p[MESH_V3_MAX_PAYLOAD]; size_t v3plen = 0;
-    assert(mesh_v3_payload_encode("Lloyd", "hello", v3p, sizeof(v3p), &v3plen) && v3plen == 12);
+    assert(mesh_v3_payload_encode("Lloyd", "hello", v3p, sizeof(v3p), &v3plen) && v3plen == 14);
     assert(mesh_v3_payload_decode(v3p, v3plen, &view) && view.name_length == 5 && view.text_length == 5);
     assert(!mesh_v3_payload_encode("", "hello", v3p, sizeof(v3p), &v3plen));
     assert(!mesh_v3_payload_encode("Lloyd", "", v3p, sizeof(v3p), &v3plen));
     assert(!mesh_v3_payload_encode(v3_name21, "hello", v3p, sizeof(v3p), &v3plen));
-    assert(mesh_v3_payload_encode(v3_name20, "x", v3p, sizeof(v3p), &v3plen) && v3plen == 23);
-    assert(mesh_v3_payload_encode("A", v3_text120, v3p, sizeof(v3p), &v3plen) && v3plen == 123);
+    assert(mesh_v3_payload_encode(v3_name20, "x", v3p, sizeof(v3p), &v3plen) && v3plen == 25);
+    assert(mesh_v3_payload_encode("A", v3_text120, v3p, sizeof(v3p), &v3plen) && v3plen == 125);
     assert(!mesh_v3_payload_encode("A", v3_text121, v3p, sizeof(v3p), &v3plen));
     assert(!mesh_v3_payload_encode("bad\nname", "hi", v3p, sizeof(v3p), &v3plen));
     /* The display-name limit is the v3 limit, so a stored name can always be
@@ -55,7 +55,27 @@ int main(void) {
     assert(mesh_v3_max_message_bytes(MESH_V3_MAX_NAME_BYTES) == MESH_V3_MAX_TEXT_BYTES);
     assert(mesh_v3_max_message_bytes(MESH_V3_MAX_NAME_BYTES + 1) == 0);
     assert(mesh_v3_max_message_bytes(0) == 0);
-    assert(mesh_v3_payload_encode(v3_name20, v3_text120, v3p, sizeof(v3p), &v3plen) && v3plen == 142);
+    /* Sender account tail and DM length budget. */
+    assert(mesh_v3_payload_encode_to_from("Lloyd", "hello", "bob", "alice", v3p, sizeof(v3p), &v3plen));
+    assert(mesh_v3_payload_decode(v3p, v3plen, &view) && view.to_length == 3 &&
+           view.from_length == 5 && !memcmp(view.to, "bob", 3) && !memcmp(view.from, "alice", 5));
+    assert(mesh_v3_payload_encode_to_from("Lloyd", "hi", NULL, "alice", v3p, sizeof(v3p), &v3plen));
+    assert(mesh_v3_payload_decode(v3p, v3plen, &view) && !view.to_length && view.from_length == 5);
+    assert(mesh_v3_max_dm_message_bytes(MESH_V3_MAX_NAME_BYTES) == 108);
+    assert(mesh_v3_max_dm_message_bytes(4) == MESH_V3_MAX_TEXT_BYTES);
+    assert(mesh_v3_max_dm_message_bytes(0) == 0);
+    assert(mesh_v3_max_dm_message_bytes(MESH_V3_MAX_NAME_BYTES + 1) == 0);
+    /* Visibility: signed out sees nothing; private rows only for sender or
+     * recipient; admin gets no bypass. */
+    assert(!mesh_message_visible(NULL, true, false, "", ""));
+    assert(!mesh_message_visible("", true, false, "", ""));
+    assert(mesh_message_visible("alice", true, false, "", ""));
+    assert(mesh_message_visible("alice", false, true, "alice", "bob"));
+    assert(!mesh_message_visible("bob", false, true, "alice", "bob"));
+    assert(mesh_message_visible("bob", false, false, "alice", "bob"));
+    assert(!mesh_message_visible("alice", false, false, "alice", "bob"));
+    assert(!mesh_message_visible("admin", false, false, "alice", "bob"));
+    assert(mesh_v3_payload_encode(v3_name20, v3_text120, v3p, sizeof(v3p), &v3plen) && v3plen == 144);
     assert(mesh_utf8_prefix_bytes(v3_name20, MESH_V3_MAX_NAME_BYTES) == 20);
     assert(mesh_utf8_prefix_bytes(v3_name21, MESH_V3_MAX_NAME_BYTES) == 20);
     assert(mesh_utf8_prefix_bytes("short", MESH_V3_MAX_NAME_BYTES) == 5);
@@ -95,7 +115,7 @@ int main(void) {
     vf.tx_node = 42; vf.nonce_prefix = 0x11223344; vf.nonce_counter = 9;
     vf.payload_length = (uint8_t)v3plen; vf.tag[0] = 0xA5; vf.tag[15] = 0x5A;
     assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
-    assert(v3n == MESH_V3_FRAME_SIZE(12) && v3n == 60);
+    assert(v3n == MESH_V3_FRAME_SIZE(14) && v3n == 62);
     assert(v3f[MESH_V3_OFF_VERSION] == MESH_V3_VERSION && v3f[MESH_V3_OFF_TYPE] == MESH_TYPE_DATA &&
            v3f[MESH_V3_OFF_FLAGS] == MESH_V3_FLAG_BROADCAST);
     assert(v3f[MESH_V3_OFF_DESTINATION] == 0 && v3f[MESH_V3_OFF_DESTINATION + 1] == 0);
@@ -104,14 +124,14 @@ int main(void) {
     assert(v3f[MESH_V3_OFF_TX_NODE] == 42 && v3f[MESH_V3_OFF_TX_NODE + 1] == 0);
     assert(v3f[MESH_V3_OFF_NONCE_PREFIX] == 0x44 && v3f[MESH_V3_OFF_NONCE_PREFIX + 3] == 0x11);
     assert(v3f[MESH_V3_OFF_NONCE_COUNTER] == 9 && v3f[MESH_V3_OFF_NONCE_COUNTER + 1] == 0);
-    assert(v3f[MESH_V3_OFF_PAYLOAD_LENGTH] == 12 && v3f[MESH_V3_OFF_TAG(12)] == 0xA5 &&
-           v3f[MESH_V3_OFF_TAG(12) + 15] == 0x5A);
+    assert(v3f[MESH_V3_OFF_PAYLOAD_LENGTH] == 14 && v3f[MESH_V3_OFF_TAG(14)] == 0xA5 &&
+           v3f[MESH_V3_OFF_TAG(14) + 15] == 0x5A);
     assert(mesh_v3_frame_parse(v3f, v3n, &vg) == MESH_V3_OK);
     assert(vg.type == MESH_TYPE_DATA && vg.flags == MESH_V3_FLAG_BROADCAST &&
            vg.destination_node == 0 && vg.origin_node == 1 && vg.origin_seq == 7);
     assert(vg.origin_hop_limit == 4 && vg.remaining_hops == 4 && vg.tx_node == 42);
-    assert(vg.nonce_prefix == 0x11223344 && vg.nonce_counter == 9 && vg.payload_length == 12);
-    assert(memcmp(vg.payload, vf.payload, 12) == 0 && vg.tag[0] == 0xA5 && vg.tag[15] == 0x5A);
+    assert(vg.nonce_prefix == 0x11223344 && vg.nonce_counter == 9 && vg.payload_length == 14);
+    assert(memcmp(vg.payload, vf.payload, 14) == 0 && vg.tag[0] == 0xA5 && vg.tag[15] == 0x5A);
     memcpy(v3bad, v3f, v3n); assert(mesh_v3_frame_parse(v3bad, v3n - 1, &vg) == MESH_V3_ERR_LENGTH);
     assert(mesh_v3_frame_parse(v3bad, v3n + 1, &vg) == MESH_V3_ERR_LENGTH);
     memcpy(v3bad, v3f, v3n); v3bad[MESH_V3_OFF_VERSION] = 2;
@@ -130,7 +150,7 @@ int main(void) {
     assert(mesh_v3_frame_parse(v3bad, v3n, &vg) == MESH_V3_ERR_HOPS);
     memcpy(v3bad, v3f, v3n); v3bad[MESH_V3_OFF_PAYLOAD_LENGTH] = 210;
     assert(mesh_v3_frame_parse(v3bad, v3n, &vg) == MESH_V3_ERR_PAYLOAD);
-    memcpy(v3bad, v3f, v3n); v3bad[MESH_V3_OFF_PAYLOAD_LENGTH] = 11;
+    memcpy(v3bad, v3f, v3n); v3bad[MESH_V3_OFF_PAYLOAD_LENGTH] = 13;
     assert(mesh_v3_frame_parse(v3bad, v3n, &vg) == MESH_V3_ERR_LENGTH);
     memcpy(v3bad, v3f, v3n); v3bad[MESH_V3_OFF_PAYLOAD] = 0;
     assert(mesh_v3_frame_parse(v3bad, v3n, &vg) == MESH_V3_ERR_PAYLOAD);
@@ -169,10 +189,10 @@ int main(void) {
     assert(!mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));
     vf.type = MESH_TYPE_DATA;
     assert(mesh_v3_payload_encode(v3_name20, v3_text120, vf.payload, sizeof(vf.payload), &v3plen) &&
-           v3plen == 142);
+           v3plen == 144);
     vf.payload_length = (uint8_t)v3plen;
-    assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n) && v3n == 190);
-    assert(mesh_v3_frame_parse(v3f, v3n, &vg) == MESH_V3_OK && vg.payload_length == 142);
+    assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n) && v3n == 192);
+    assert(mesh_v3_frame_parse(v3f, v3n, &vg) == MESH_V3_OK && vg.payload_length == 144);
     /* Unicast: destination_node set, broadcast flag clear. */
     vf.flags = 0; vf.destination_node = 321;
     assert(mesh_v3_frame_serialize(&vf, v3f, sizeof(v3f), &v3n));

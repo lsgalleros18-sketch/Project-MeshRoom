@@ -22,6 +22,10 @@ typedef struct {
     char destination[16];
     /* Account the message is for, or empty when it is node-wide. */
     char recipient[25];
+    /* Sender account (for replies/threads) and the account that owns an
+     * outgoing row; both are persisted so privacy survives a reboot. */
+    char sender[25];
+    char owner[25];
     char kind[12];
     char direction[10];
     char status[MESH_STORAGE_STATUS_MAX];

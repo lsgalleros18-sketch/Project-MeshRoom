@@ -13,6 +13,10 @@ const $ = s => document.querySelector(s);
     const settingsBtn = $('#settings-btn');
     const infoDrawer = $('#info-drawer');
     const closeDrawer = $('#close-drawer');
+    const headerOpen = $('#header-open');
+    const headerAvatar = $('#header-avatar');
+    const connText = $('#conn-text');
+    const nearbyRow = $('#nearby-row');
 
     let state = {};
     let selected = '*';
@@ -21,96 +25,305 @@ const $ = s => document.querySelector(s);
     let boot = 0;
     let lastSeq = 0;
     let sending = false;
+    let filter = 'all';
+    let lastListKey = '';
+    let lastMsgKey = '';
+    let nearbyKey = '';
+    let readMap = {};
+    try { readMap = JSON.parse(localStorage.getItem('meshroom-read') || '{}') || {}; } catch (_) { readMap = {}; }
     const records = new Map();
     msgInput.addEventListener('input', () => {
       drafts.set(selected, msgInput.value);
+      autoGrow();
       countBytes();
       updateByteCounterStyle();
     });
 
+    function autoGrow() {
+      msgInput.style.height = 'auto';
+      msgInput.style.height = Math.min(msgInput.scrollHeight, 104) + 'px';
+    }
+
     function countBytes() {
       const n = new TextEncoder().encode(msgInput.value).length;
-      byteCounter.textContent = [...msgInput.value].length + ' characters | ' + n + ' / ' + (state.max_message_bytes || 120) + ' UTF-8 bytes';
-      sendBtn.disabled = sending || n > (state.max_message_bytes || 120) || !msgInput.value.trim();
+      const max = state.max_message_bytes || 120;
+      byteCounter.textContent = [...msgInput.value].length + ' characters | ' + n + ' / ' + max + ' UTF-8 bytes';
+      byteCounter.hidden = n < 80;
+      sendBtn.disabled = sending || n > max || !msgInput.value.trim();
     }
+
+    function setConn(text) { connText.textContent = text; }
 
     function updateStatus() {
       if (state.radio === 'Ready') {
-        statusIndicator.style.background = '#22C55E';
+        statusIndicator.style.background = '#30D158';
         statusIndicator.title = 'Radio ready';
       } else {
-        statusIndicator.style.background = '#F87171';
+        statusIndicator.style.background = '#FF453A';
         statusIndicator.title = 'Radio ' + (state.radio || 'not ready');
       }
     }
 
+    function initials(text) {
+      const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+      if (!words.length) return '?';
+      if (words.length > 1) return (words[0][0] + words[1][0]).toUpperCase();
+      return words[0].slice(0, 2).toUpperCase();
+    }
+
+    /* History from a fresh boot or a clock-less node can carry time_ms 0; only real dates get a separator. */
+    function believableTime(ms) { return Number.isFinite(ms) && ms > 946684800000 && ms < Date.now() + 86400000; }
+
+    function fmtClock(ms) { return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+
+    function fmtListTime(ms) {
+      if (!believableTime(ms)) return '';
+      const d = new Date(ms), now = new Date();
+      if (d.toDateString() === now.toDateString()) return fmtClock(ms);
+      if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
+    function fmtSeparator(ms) {
+      const d = new Date(ms), now = new Date();
+      if (d.toDateString() === now.toDateString()) return fmtClock(ms);
+      const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+      if (d.toDateString() === yesterday.toDateString()) return 'Yesterday ' + fmtClock(ms);
+      const date = d.getFullYear() === now.getFullYear()
+        ? d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+        : d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+      return date + ', ' + fmtClock(ms);
+    }
+
+    function convIdOf(m) {
+      if (m.local) return 'local';
+      if (isBroadcast(m)) return '*';
+      const user = m.outgoing ? m.to : m.from;
+      const node = m.outgoing ? m.destination : m.source;
+      return user ? user + '@' + node : node;
+    }
+
+    function saveRead() { try { localStorage.setItem('meshroom-read', JSON.stringify(readMap)); } catch (_) {} }
+
+    function markRead(id) {
+      let max = 0;
+      for (const m of records.values()) if (!m.outgoing && !m.local && convIdOf(m) === id) max = Math.max(max, m.seq);
+      if (max > (readMap[id] || 0)) { readMap[id] = max; saveRead(); }
+    }
+
+    /* MeshRoom and Local Room stay pinned; other chats sort by newest message. */
+    function conversations() {
+      const convs = new Map();
+      const ensure = id => {
+        if (!convs.has(id)) convs.set(id, { id, name: '', detail: '', preview: '', time: 0, seq: -1, maxIn: 0, latest: null, pinned: 0 });
+        return convs.get(id);
+      };
+      ensure('*').pinned = 1;
+      ensure('local').pinned = 2;
+      for (const id of peers) { const c = ensure(id); if (!c.name) nameConv(c); }
+      for (const m of records.values()) {
+        const id = m.local ? 'local' : convIdOf(m);
+        const c = ensure(id);
+        if (!c.name) nameConv(c, m);
+        if (!m.outgoing && !m.local) c.maxIn = Math.max(c.maxIn, m.seq);
+        if (m.seq >= c.seq) { c.seq = m.seq; c.latest = m; c.time = m.time_ms || 0; }
+      }
+      for (const c of convs.values()) {
+        const latest = c.latest;
+        const text = latest ? latest.text : '';
+        if (c.id === '*') {
+          c.name = 'MeshRoom';
+          c.preview = 'Broadcast' + (latest ? ' \u00b7 ' + (latest.outgoing ? 'You: ' : '') + text : ' \u00b7 Everyone on the mesh');
+        } else if (c.id === 'local') {
+          c.name = 'Local Room';
+          c.preview = 'Only on this phone' + (latest ? ' \u00b7 ' + text : '');
+        } else {
+          c.preview = latest ? (latest.outgoing ? 'You: ' : '') + text : (c.detail || 'Direct message');
+        }
+        c.unread = c.id !== 'local' && c.maxIn > (readMap[c.id] || 0);
+      }
+      return [...convs.values()].sort((a, b) => (a.pinned - b.pinned) || (b.time - a.time) || (b.seq - a.seq));
+    }
+
+    function nameConv(c, m) {
+      if (c.id === '*') { c.name = 'MeshRoom'; return; }
+      if (c.id === 'local') { c.name = 'Local Room'; return; }
+      if (c.id.includes('@')) {
+        const at = c.id.lastIndexOf('@');
+        c.name = c.id.slice(0, at);
+        c.detail = 'Node ' + c.id.slice(at + 1);
+        return;
+      }
+      c.name = m && m.name && !m.outgoing ? m.name : 'Node ' + c.id;
+    }
+
     function renderList() {
       const list = $('#chat-list');
+      const term = searchInput.value.trim().toLowerCase();
+      const rows = conversations();
+      const key = selected + '|' + filter + '|' + term + '|' + rows.map(c => [c.id, c.name, c.preview, c.time, c.unread, c.pinned].join('~')).join('|');
+      if (key === lastListKey) return;
+      lastListKey = key;
+      const listTop = list.scrollTop;
       list.replaceChildren();
-      const b = document.createElement('div');
-      b.className = 'chat-row' + (selected === '*' ? ' active' : '');
-      b.textContent = 'MeshRoom';
-      b.onclick = () => select('*');
-      list.append(b);
-      const local = document.createElement('div');
-      local.className = 'chat-row' + (selected === 'local' ? ' active' : '');
-      local.textContent = 'Local Room';
-      local.onclick = () => select('local');
-      list.append(local);
-      for (const id of [...peers]) {
-        const p = document.createElement('div');
-        p.className = 'chat-row' + (selected === id ? ' active' : '');
-        p.textContent = id.includes('@') ? id : 'Node ' + id;
-        p.onclick = () => select(id);
-        list.append(p);
+      for (const c of rows) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'chat-row' + (selected === c.id ? ' active' : '');
+        row.dataset.id = c.id;
+        const show = (filter === 'all' || (filter === 'unread' && c.unread) || (filter === 'direct' && c.id !== '*' && c.id !== 'local'))
+          && (!term || (c.name + ' ' + c.preview + ' ' + c.id).toLowerCase().includes(term));
+        row.hidden = !show;
+        const dot = document.createElement('span');
+        dot.className = 'unread-dot' + (c.unread ? ' on' : '');
+        const avatar = document.createElement('span');
+        avatar.className = 'avatar' + (c.id === '*' ? ' mesh' : '');
+        avatar.textContent = initials(c.name);
+        const body = document.createElement('span');
+        body.className = 'chat-row-body';
+        const top = document.createElement('span');
+        top.className = 'chat-row-top';
+        const name = document.createElement('span');
+        name.className = 'chat-row-name';
+        name.textContent = c.name;
+        const time = document.createElement('span');
+        time.className = 'chat-row-time';
+        time.textContent = fmtListTime(c.time);
+        top.append(name, time);
+        const bottom = document.createElement('span');
+        bottom.className = 'chat-row-bottom';
+        const preview = document.createElement('span');
+        preview.className = 'chat-row-preview';
+        preview.textContent = c.preview;
+        const chev = document.createElement('span');
+        chev.className = 'chevron';
+        bottom.append(preview, chev);
+        body.append(top, bottom);
+        row.append(dot, avatar, body);
+        row.onclick = () => select(c.id);
+        list.append(row);
       }
+      list.scrollTop = listTop;
     }
 
     /* Conversations are the nodes and accounts the history mentions. */
     function refreshPeers() {
       for (const m of records.values()) {
-        if (isBroadcast(m)) continue;
+        if (m.local || isBroadcast(m)) continue;
         if (m.outgoing && m.destination === state.node_id) continue;
         if (!m.outgoing && m.source === state.node_id) continue;
-        if (m.to) peers.add(m.to + '@' + (m.outgoing ? m.destination : m.source));
+        const user = m.outgoing ? m.to : m.from;
+        if (user) peers.add(user + '@' + (m.outgoing ? m.destination : m.source));
         else peers.add(m.outgoing ? m.destination : m.source);
       }
+    }
+
+    function headerTitle() {
+      if (selected === '*') return state.display_name || 'MeshRoom';
+      if (selected === 'local') return 'Local Room';
+      if (selected.includes('@')) return selected.slice(0, selected.lastIndexOf('@'));
+      return 'Node ' + selected;
+    }
+
+    function updateHeader() {
+      const title = headerTitle();
+      headerName.textContent = title;
+      headerAvatar.textContent = initials(title);
     }
 
     function select(id) {
       drafts.set(selected, msgInput.value);
       selected = id;
-      renderList();
+      markRead(id);
       msgInput.value = drafts.get(id) || '';
+      autoGrow();
       countBytes();
+      updateByteCounterStyle();
+      updateHeader();
+      document.body.classList.add('mobile-chat');
+      renderList();
       renderMessages(true);
     }
 
+    function closeChat() { document.body.classList.remove('mobile-chat'); }
+
     function renderMessages(forceBottom = false) {
-      const oldScrollTop = messagesStream.scrollTop;
-      const wasAtBottom = messagesStream.scrollHeight - messagesStream.clientHeight < 32;
-      messagesStream.replaceChildren();
       const filtered = [...records.values()].filter(inConversation).sort((a, b) => a.seq - b.seq);
-      for (const item of filtered) {
-        const card = document.createElement('article');
-        card.className = 'message' + (item.outgoing ? ' out' : '');
-        const who = document.createElement('strong');
-        who.textContent = item.name + ' | Node ' + (item.outgoing ? state.node_id : item.source);
-        const text = document.createElement('div');
-        text.className = 'content';
-        text.textContent = item.text;
-        const meta = document.createElement('small');
-        meta.textContent = item.status || '';
-        if (item.to) meta.textContent = '\u2192 ' + item.to + (item.sealed ? ' (sealed)' : '') + (meta.textContent ? ' | ' + meta.textContent : '');
-        if (item.origin === 'recovered') meta.textContent += ' | Restored from SD';
-        if (item.unconfirmed) meta.textContent += ' | Unconfirmed after restart';
-        if (item.outgoing && !item.broadcast && item.status === 'Sent, awaiting confirmation') meta.textContent += ' | No ACK timeout configured';
-        card.append(who, text, meta);
-        messagesStream.append(card);
+      const key = selected + JSON.stringify(filtered.map(m => [m.seq, m.outgoing, m.status, m.text, m.name, m.source, m.to, m.from, m.sealed, m.origin, m.unconfirmed, m.time_ms]));
+      if (key === lastMsgKey && !forceBottom) return;
+      lastMsgKey = key;
+      const oldScrollTop = messagesStream.scrollTop;
+      const wasAtBottom = messagesStream.scrollHeight - messagesStream.clientHeight < 40;
+      messagesStream.replaceChildren();
+      if (!filtered.length) {
+        const empty = document.createElement('p');
+        empty.className = 'empty-state';
+        empty.textContent = selected === '*' ? 'No messages yet. Say hello to the mesh.' : selected === 'local' ? 'Messages here stay on this phone.' : 'No messages yet.';
+        messagesStream.append(empty);
+        return;
       }
-      messagesStream.classList.remove('bottom-aligned');
-      const fits = messagesStream.scrollHeight <= messagesStream.clientHeight;
-      if (fits) messagesStream.classList.add('bottom-aligned');
+      let lastOutSeq = 0;
+      for (const m of filtered) if (m.outgoing) lastOutSeq = Math.max(lastOutSeq, m.seq);
+      const groups = [];
+      for (const m of filtered) {
+        const side = m.outgoing ? 'out' : 'in';
+        const who = side === 'out' ? 'out' : (m.source || '') + '|' + (m.to || '');
+        const t = believableTime(m.time_ms) ? m.time_ms : 0;
+        const prev = groups[groups.length - 1];
+        const sameDay = t && prev && prev.lastT && new Date(t).toDateString() === new Date(prev.lastT).toDateString();
+        const close = !t || !prev || !prev.lastT || (t >= prev.lastT && t - prev.lastT < 5 * 60 * 1000 && sameDay);
+        if (prev && prev.side === side && prev.who === who && close) {
+          prev.items.push(m);
+          prev.lastT = t || prev.lastT;
+        } else {
+          groups.push({ side, who, items: [m], lastT: t });
+        }
+      }
+      let prevSide = '';
+      let prevTime = 0;
+      for (const g of groups) {
+        const t0 = believableTime(g.items[0].time_ms) ? g.items[0].time_ms : 0;
+        const newDay = t0 && (!prevTime || new Date(t0).toDateString() !== new Date(prevTime).toDateString());
+        if (t0 && (newDay || t0 - prevTime >= 60 * 60 * 1000)) {
+          const sep = document.createElement('div');
+          sep.className = 'day-sep';
+          sep.textContent = fmtSeparator(t0);
+          messagesStream.append(sep);
+        }
+        const group = document.createElement('div');
+        group.className = 'msg-group ' + g.side + ((prevSide && (prevSide !== g.side || (t0 && prevTime && t0 - prevTime >= 5 * 60 * 1000))) ? ' spaced' : '');
+        const col = document.createElement('div');
+        col.className = 'msg-content-col';
+        const first = g.items[0];
+        if (g.side === 'in' && selected === '*' && !first.local) {
+          const label = document.createElement('span');
+          label.className = 'sender-label';
+          label.textContent = (first.name ? first.name + ' \u00b7 ' : '') + 'Node ' + (first.source || '?');
+          col.append(label);
+        }
+        g.items.forEach((item, idx) => {
+          const bubble = document.createElement('div');
+          bubble.className = 'bubble' + (idx === g.items.length - 1 ? ' tail' : '');
+          bubble.textContent = item.text;
+          col.append(bubble);
+          const labels = [];
+          if (item.to) labels.push('Private to ' + item.to + (item.sealed ? ' (sealed)' : ''));
+          if (item.origin === 'recovered') labels.push('Restored from SD');
+          if (item.unconfirmed) labels.push('Unconfirmed after restart');
+          if (item.outgoing && !isBroadcast(item) && !item.local && item.status === 'Sent, awaiting confirmation') labels.push('No ACK timeout configured');
+          if (item.outgoing && item.seq === lastOutSeq && item.status) labels.push(item.status);
+          if (labels.length) {
+            const receipt = document.createElement('div');
+            receipt.className = 'msg-receipt' + (item.outgoing ? ' out' : '');
+            receipt.textContent = labels.join(' \u00b7 ');
+            col.append(receipt);
+          }
+        });
+        group.append(col);
+        messagesStream.append(group);
+        prevSide = g.side;
+        if (t0) prevTime = t0;
+      }
       if (forceBottom || wasAtBottom) messagesStream.scrollTop = messagesStream.scrollHeight;
       else messagesStream.scrollTop = oldScrollTop;
     }
@@ -120,10 +333,11 @@ const $ = s => document.querySelector(s);
       if (selected === '*') return m.broadcast === true || (m.broadcast === undefined && m.destination === '*');
       if (selected.includes('@')) {
         const at = selected.lastIndexOf('@'), user = selected.slice(0, at), node = selected.slice(at + 1);
-        return m.to === user && (m.outgoing ? m.destination === node : m.source === node);
+        if (isBroadcast(m)) return false;
+        return m.outgoing ? (m.to === user && m.destination === node) : (m.from === user && m.source === node);
       }
-      if (m.outgoing) return m.destination === selected;
-      return !isBroadcast(m) && m.source === selected;
+      if (m.outgoing) return m.destination === selected && !m.to;
+      return !isBroadcast(m) && m.source === selected && !m.to;
     }
 
     function isBroadcast(m) {
@@ -136,8 +350,10 @@ const $ = s => document.querySelector(s);
     }
 
     function saveLocalRecord(item) {
-      const rows = localRecords(); rows.push(item);
-      localStorage.setItem('meshroom-local-room', JSON.stringify(rows.slice(-100)));
+      try {
+        const rows = localRecords(); rows.push(item);
+        localStorage.setItem('meshroom-local-room', JSON.stringify(rows.slice(-100)));
+      } catch (_) {}
     }
 
     function updateByteCounterStyle() {
@@ -230,26 +446,67 @@ const $ = s => document.querySelector(s);
         const note = $('#setup-note');
         const node_id = $('#setup-node-id').value.trim(), display_name = $('#setup-display-name').value.trim();
         if (!/^[0-9]{1,4}$/.test(node_id) || Number(node_id) < 1 || Number(node_id) > 9999 || !display_name) { note.textContent = 'Enter a node ID from 1 to 9999 and a node name.'; return; }
+        const adminUser = $('#setup-admin-user').value.trim(), adminPass = $('#setup-admin-pass').value, adminConfirm = $('#setup-admin-confirm').value;
+        const body = { node_id, display_name };
+        const anyAdmin = adminUser || adminPass || adminConfirm;
+        const someAdmin = adminUser && adminPass && adminConfirm;
+        if (anyAdmin && !someAdmin) { note.textContent = 'Fill in username, password and confirm password, or leave all three empty.'; return; }
+        if (someAdmin) {
+          if (adminUser.toLowerCase() === 'admin') { note.textContent = 'The username cannot be admin.'; return; }
+          if (adminPass.length < 8) { note.textContent = 'Admin password needs at least 8 characters.'; return; }
+          if (adminPass !== adminConfirm) { note.textContent = 'Admin passwords do not match.'; return; }
+          note.textContent = 'Hashing admin password…';
+          const salt = crypto.getRandomValues(new Uint8Array(16));
+          body.user = adminUser; body.salt = toHex(salt); body.verifier = toHex(kdf(salt, adminPass));
+        }
         note.textContent = 'Saving setup…';
-        try { await api('/api/setup', { node_id, display_name }); note.textContent = 'Saved. Restarting…'; setTimeout(() => location.reload(), 1800); }
-        catch (err) { note.textContent = err.message || 'Setup could not be saved.'; }
+        try { await api('/api/setup', body); note.textContent = 'Saved. Restarting…'; setTimeout(() => location.reload(), 1800); }
+        catch (err) {
+          const messages = { admin_username_reserved: 'The username cannot be admin.', invalid_admin_account: 'Check the admin username and password.', user_exists: 'That account already exists.', admin_required: 'Create an admin account.' };
+          note.textContent = messages[err.message] || err.message || 'Setup could not be saved.';
+        }
       };
     }
 
-    function authNote(text) { $('#auth-note').textContent = text; }
-    function openAuth() {
-      $('#auth-title').textContent = auth.provisioned ? 'Admin sign in' : 'Create admin account';
-      $('#auth-submit').textContent = auth.provisioned ? 'Sign in' : 'Create account';
-      authNote(auth.provisioned ? 'Chat stays open to everyone. This session is only for admin actions.' : 'First run: create the admin account. The password is hashed here and never sent.');
-      $('#auth-modal').hidden = false;
-      $('#auth-user').focus();
+    let hadSession = false;
+    /* Logout, expiry and user switch must leave nothing for the next account. */
+    function clearSessionData() {
+      records.clear(); peers.clear(); drafts.clear(); readMap = {};
+      try { localStorage.removeItem('meshroom-read'); localStorage.removeItem('meshroom-local-room'); } catch (_) {}
+      lastSeq = 0; boot = 0; lastListKey = ''; lastMsgKey = ''; nearbyKey = '';
+      selected = '*'; msgInput.value = ''; msgInput.style.height = 'auto';
+      byteCounter.hidden = true; sendBtn.disabled = true;
+      nearbyRow.replaceChildren(); nearbyRow.hidden = true;
+      infoDrawer.hidden = true;
     }
-    function closeAuth() { $('#auth-modal').hidden = true; }
+    function signedOut(note) {
+      clearSessionData();
+      auth = { ...auth, signed_in: false, admin: false, user: '', sessions: 0 };
+      renderAuth();
+      renderGate();
+      if (note) $('#login-note').textContent = note;
+    }
+    function renderGate() {
+      const configured = state.setup_state === 'configured';
+      const showLogin = configured && !auth.signed_in;
+      $('#app-shell').hidden = !configured || !auth.signed_in;
+      $('#login-screen').hidden = !showLogin;
+      if (showLogin) {
+        const reg = $('#login-register');
+        reg.hidden = !auth.registration_open;
+        reg.textContent = 'Create account';
+        $('#login-note').textContent = '';
+      }
+    }
     function renderAuth() {
       const label = auth.signed_in ? ('signed in as ' + auth.user + (auth.admin ? ' (admin)' : '')) : 'not signed in';
       $('#info-auth').textContent = label;
-      $('#auth-open').textContent = auth.signed_in ? 'Sign out' : 'Sign in';
+      $('#auth-open').textContent = 'Sign out';
       $('#admin-users-panel').hidden = !auth.admin;
+      $('#name-display').textContent = state.display_name || '\u2014';
+      $('#name-display').hidden = !!auth.admin;
+      $('#name-field').hidden = !auth.admin;
+      $('#name-save').hidden = !auth.admin;
               $('#info-sessions').textContent = (auth.sessions || 0) + ' of ' + (auth.cap || 7);
         const waiting = state.waiting_retry || 0;
         const stale = (state.storage && state.storage.outbox_stale) || 0;
@@ -260,9 +517,6 @@ const $ = s => document.querySelector(s);
         $('#info-mailbox').textContent = held ? held + ' held for this node' : 'empty';
       $('#profile-line').textContent = auth.signed_in ? 'Signed in as ' + auth.user + ' on node ' + (state.node_id || '\u2014') +
         ' \u00b7 ' + (auth.sessions || 0) + ' of ' + (auth.cap || 7) + ' sessions' : '';
-      const register = $('#auth-register');
-      register.hidden = !(auth.provisioned && auth.registration_open);
-      register.onclick = registerAccount;
       $('#reg-save').textContent = auth.registration_open ? 'Close self-registration' : 'Allow self-registration';
       $('#reg-save').onclick = toggleRegistration;
     }
@@ -275,20 +529,20 @@ const $ = s => document.querySelector(s);
 
     async function registerAccount() {
       if (authBusy) return;
-      const user = $('#auth-user').value.trim(), password = $('#auth-pass').value;
-      if (!user || password.length < 8) { authNote('Use at least 8 characters.'); return; }
-      authBusy = true; authNote('Creating account...');
+      const user = $('#login-user').value.trim(), password = $('#login-pass').value;
+      if (!user || password.length < 8) { $('#login-note').textContent = 'Use at least 8 characters.'; return; }
+      authBusy = true; $('#login-note').textContent = 'Creating account...';
       try {
         const salt = crypto.getRandomValues(new Uint8Array(16));
         await api('/api/auth/register', { user, salt: toHex(salt), verifier: toHex(kdf(salt, password)) });
         const res = await signIn(user, password);
         if (res.error === 'queued') { startWaiting(user, password, res.position); return; }
-        $('#auth-pass').value = ''; closeAuth(); await refresh();
+        $('#login-pass').value = ''; await refresh();
       } catch (e) {
         if (e.message === 'login_queue_full') { startWaiting(user, password, 0); return; }
-        authNote(e.message === 'registration_closed' ? 'Self-registration is closed on this node.'
+        $('#login-note').textContent = e.message === 'registration_closed' ? 'Self-registration is closed on this node.'
           : e.message === 'user_exists' ? 'That account already exists; sign in instead.'
-          : 'Registration failed: ' + (e.message || 'unknown error'));
+          : 'Registration failed: ' + (e.message || 'unknown error');
       } finally { authBusy = false; }
     }
 
@@ -317,7 +571,6 @@ const $ = s => document.querySelector(s);
     }
     function startWaiting(user, password, position) {
       waitUser = user; waitPass = password;
-      closeAuth();
       $('#wait-page').hidden = false;
       scheduleWait(position);
     }
@@ -333,73 +586,85 @@ const $ = s => document.querySelector(s);
       try {
         const res = await signIn(waitUser, waitPass);
         if (res.error === 'queued') { waitBusy = false; scheduleWait(res.position); return; }
-        closeWait(); $('#auth-pass').value = ''; await refresh();
+        closeWait(); $('#login-pass').value = ''; await refresh();
+        return;
       } catch (e) {
         waitBusy = false;
         if (e.message === 'login_queue_full') { scheduleWait(0); return; }
-        closeWait(); $('#auth-pass').value = '';
-        if (e.message === 'locked' || e.message === 'invalid_credentials' || e.message === 'unknown_user') {
-          openAuth();
-          authNote(e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.' : 'Sign-in was refused. Check the account and password.');
-        } else authNote('Stopped waiting: ' + (e.message || 'the node is unreachable') + '.');
+        closeWait(); $('#login-pass').value = '';
+        $('#login-note').textContent = e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.'
+          : (e.message === 'invalid_credentials' || e.message === 'unknown_user') ? 'Sign-in was refused. Check the account and password.'
+          : 'Stopped waiting: ' + (e.message || 'the node is unreachable') + '.';
       }
     }
 
-    async function submitAuth() {
+    async function submitLogin() {
       if (authBusy) return;
-      const user = $('#auth-user').value.trim(), password = $('#auth-pass').value, btn = $('#auth-submit');
-      if (!user || password.length < 8) { authNote('Use at least 8 characters.'); return; }
-      authBusy = true; btn.disabled = true; authNote(auth.provisioned ? 'Signing in...' : 'Creating account...');
+      const user = $('#login-user').value.trim(), password = $('#login-pass').value, btn = $('#login-form button[type="submit"]');
+      if (!user || !password) { $('#login-note').textContent = 'Enter your username and password.'; return; }
+      authBusy = true; btn.disabled = true; $('#login-note').textContent = 'Signing in...';
       try {
-        if (!auth.provisioned) {
-          const salt = crypto.getRandomValues(new Uint8Array(16));
-          await api('/api/users', { user, salt: toHex(salt), verifier: toHex(kdf(salt, password)) });
-          auth.provisioned = true;
-        }
         const res = await signIn(user, password);
         if (res.error === 'queued') { startWaiting(user, password, res.position); return; }
-        $('#auth-pass').value = ''; closeAuth(); await refresh();
+        $('#login-pass').value = ''; await refresh();
       } catch (e) {
         if (e.message === 'login_queue_full') { startWaiting(user, password, 0); return; }
-        authNote(e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.'
-          : e.message === 'user_exists' ? 'That account already exists; sign in instead.'
-          : e.message === 'invalid_credentials' ? 'Wrong user or password.'
-          : 'Sign-in failed: ' + (e.message || 'unknown error'));
+        $('#login-note').textContent = e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.'
+          : e.message === 'invalid_credentials' || e.message === 'unknown_user' ? 'Wrong user or password.'
+          : 'Sign-in failed: ' + (e.message || 'unknown error');
       } finally { authBusy = false; btn.disabled = false; }
     }
 
     async function refresh() {
       if (location.protocol === 'file:') {
-        state = { node_id: '4242', boot_id: 1, display_name: 'Desktop Preview', ap: 'Preview', radio: 'Ready', max_message_bytes: 120, max_name_bytes: 20,
+        state = { setup_state: 'configured', node_id: '4242', boot_id: 1, display_name: 'Desktop Preview', ap: 'Preview', radio: 'Ready', max_message_bytes: 120, max_name_bytes: 20,
           storage: { mounted: true, writable: true, state: 'demo storage', preview: true }, waiting_retry: 0 };
-        auth = { provisioned: true, signed_in: false, admin: false, user: '', sessions: 0, cap: 7 };
+        auth = { provisioned: true, signed_in: true, admin: true, user: 'preview', sessions: 1, cap: 7 };
         if (!records.size) {
           records.set('preview:1', { seq: 1, id: 1, handle: 1, source: '7319', destination: '*', broadcast: true,
             outgoing: false, name: 'Field Node', text: 'Desktop preview is running with sample data. Messages here are only simulated.', status: 'Sample message', time_ms: Date.now() });
           lastSeq = 1;
         }
         renderAuth();
-        headerName.textContent = 'Node ' + state.node_id + ' / ' + state.display_name;
+        renderGate();
+        updateHeader();
         updateStatus();
-        $('.header-status').lastChild.textContent = 'Desktop preview';
-        refreshPeers(); renderList(); renderMessages(); countBytes(); updateByteCounterStyle();
+        setConn('Desktop preview');
+        markRead(selected);
+        refreshPeers(); loadNearby(); renderList(); renderMessages(); countBytes(); updateByteCounterStyle();
         statusIndicator.title = 'Desktop preview · sample data · no node connected';
         return;
       }
       try {
         state = await api('/api/state');
-        showSetup(state);
-        auth = await api('/api/auth'); renderAuth();
+        if (state.setup_state !== 'configured') {
+          showSetup(state);
+          renderAuth(); renderGate();
+          return;
+        }
+        const before = auth;
+        auth = await api('/api/auth');
+        if (before.signed_in && auth.signed_in && before.user && before.user !== auth.user) clearSessionData();
+        if (!auth.signed_in) {
+          if (before.signed_in) { hadSession = false; signedOut('Session ended. Sign in again.'); }
+          else { renderAuth(); renderGate(); }
+          updateStatus(); setConn('Sign in to continue');
+          return;
+        }
+        hadSession = true;
+        renderAuth(); renderGate();
         let batch = await api('/api/messages?since=' + lastSeq);
         if (batch.reset || boot !== state.boot_id) { records.clear(); lastSeq = 0; boot = state.boot_id; batch = await api('/api/messages?since=0'); }
         for (const item of batch.messages) records.set(item.outgoing ? 'out:' + item.handle : 'in:' + item.seq, item);
         for (const item of localRecords()) records.set('local:' + item.seq, item);
         lastSeq = Math.max(lastSeq, batch.sequence);
         while (batch.more) { batch = await api('/api/messages?since=' + lastSeq); for (const item of batch.messages) records.set(item.outgoing ? 'out:' + item.handle : 'in:' + item.seq, item); lastSeq = Math.max(lastSeq, batch.sequence); }
-        headerName.textContent = 'Node ' + state.node_id + ' / ' + (state.display_name || '');
+        markRead(selected);
+        updateHeader();
         updateStatus();
-        $('.header-status').lastChild.textContent = 'Web connected';
+        setConn('Web connected · Node ' + state.node_id);
         refreshPeers();
+        loadNearby();
         renderList();
         renderMessages();
         const store = state.storage || {};
@@ -408,10 +673,17 @@ const $ = s => document.querySelector(s);
         if (!infoDrawer.hidden) { showNeighbours(); showRoutes(); }
         if (!infoDrawer.hidden && auth.admin) renderAdminUsers();
       } catch (e) {
-        statusIndicator.style.background = '#F87171';
+        if (e.message === 'login_required') {
+          hadSession = false;
+          signedOut('Session ended. Sign in again.');
+          updateStatus(); setConn('Sign in to continue');
+          return;
+        }
+        statusIndicator.style.background = '#FF453A';
         statusIndicator.title = 'Node disconnected';
-        $('.header-status').lastChild.textContent = 'Node offline · retrying';
-        if (!records.size) $('#live').textContent = 'Unable to reach the node. Check your connection; retrying automatically.';
+        setConn('Node offline · retrying');
+        const live = $('#live');
+        if (!records.size && live) live.textContent = 'Unable to reach the node. Check your connection; retrying automatically.';
       }
     }
 
@@ -444,6 +716,70 @@ const $ = s => document.querySelector(s);
         error.textContent = e.message === 'unknown_recipient' ? 'That account has not announced itself on that node' : (messages[e.message] || e.message || 'Send failed');
       }
       finally { sending = false; countBytes(); }
+    }
+
+    /* Nearby row: neighbours from /api/neighbours, rebuilt only when the set changes. */
+    async function loadNearby() {
+      let rows = [];
+      if (location.protocol === 'file:') {
+        rows = [{ node: 7319, rssi: -80, bars: 4, two_way: true, user: '', verified: false }];
+      } else {
+        try { rows = await api('/api/neighbours'); } catch (_) { return; }
+      }
+      if (!Array.isArray(rows)) rows = [];
+      const key = JSON.stringify(rows);
+      if (key === nearbyKey) return;
+      nearbyKey = key;
+      nearbyRow.replaceChildren();
+      nearbyRow.hidden = !rows.length;
+      for (const nb of rows) {
+        const item = document.createElement(nb.user ? 'button' : 'div');
+        if (nb.user) item.type = 'button';
+        item.className = 'nearby-item';
+        const label = nb.user || 'Node ' + nb.node;
+        const avatar = document.createElement('span');
+        avatar.className = 'avatar lg';
+        avatar.textContent = initials(label);
+        const name = document.createElement('span');
+        name.className = 'nearby-name';
+        name.textContent = label;
+        const signal = document.createElement('span');
+        signal.className = 'signal';
+        signal.title = (nb.bars || 0) + ' of 4 bars';
+        for (let i = 0; i < 4; i++) {
+          const bar = document.createElement('i');
+          if (i < (nb.bars || 0)) bar.className = 'on';
+          signal.append(bar);
+        }
+        item.append(avatar, name, signal);
+        if (nb.user) item.onclick = () => { const address = nb.user + '@' + nb.node; peers.add(address); select(address); };
+        nearbyRow.append(item);
+      }
+    }
+
+    async function openRecipientPicker() {
+      if (!auth.signed_in) return;
+      let rows = [];
+      try { rows = (await api('/api/accounts')).accounts || []; } catch (_) { rows = []; }
+      try {
+        for (const nb of await api('/api/neighbours'))
+          if (nb.user) rows.push({ address: nb.user + '@' + nb.node, user: nb.user, display: '' });
+      } catch (_) {}
+      const list = $('#recipient-list');
+      list.replaceChildren();
+      const seen = new Set();
+      for (const r of rows) {
+        if (!r.address || seen.has(r.address)) continue;
+        seen.add(r.address);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'name-save secondary';
+        b.textContent = r.address + (r.display && r.display !== r.user ? ' \u00b7 ' + r.display : '');
+        b.onclick = () => { peers.add(r.address); select(r.address); $('#recipient-modal').hidden = true; };
+        list.append(b);
+      }
+      if (!rows.length) list.textContent = 'No known accounts yet.';
+      $('#recipient-modal').hidden = false;
     }
 
     async function showNeighbours() {
@@ -520,9 +856,11 @@ const $ = s => document.querySelector(s);
           const row = document.createElement('div');
           row.className = 'info-row';
           const label = document.createElement('strong');
-          label.textContent = u.user + (u.admin ? ' (admin)' : '') + (u.enabled === false ? ' (disabled)' : '') + (u.display ? ' / ' + u.display : '');
+          label.textContent = u.user + (u.builtin ? ' (built-in admin)' : u.admin ? ' (admin)' : '') + (u.enabled === false ? ' (disabled)' : '') + (u.display ? ' / ' + u.display : '');
           const button = (text, fn, secondary) => { const b = document.createElement('button'); b.className = 'name-save' + (secondary ? ' secondary' : ''); b.textContent = text; b.onclick = fn; return b; };
-          row.append(label,
+          row.append(label);
+          if (u.builtin) row.append(button('Password', () => setUserPassword(u.user)));
+          else row.append(
             button('Name', () => setUserDisplay(u.user)),
             button('Password', () => setUserPassword(u.user)),
             button(u.admin ? 'Make user' : 'Make admin', () => setUserRole(u.user, !u.admin)),
@@ -547,7 +885,7 @@ const $ = s => document.querySelector(s);
         $('#admin-user-pass').value = '';
         note.textContent = 'Password changed for ' + user;
         await refresh();
-      } catch (e) { note.textContent = e.message === 'unknown_user' ? 'No such account' : 'Password change failed'; }
+      } catch (e) { note.textContent = e.message === 'unknown_user' ? 'No such account' : e.message === 'builtin_admin' ? 'The built-in admin password cannot be changed' : 'Password change failed'; }
     }
 
     async function setUserDisplay(user) {
@@ -603,14 +941,14 @@ const $ = s => document.querySelector(s);
     }
 
     async function saveName() {
-      if (!auth.admin) { openAuth(); return; }
+      if (!auth.admin) return;
       const input = $('#name-input'), btn = $('#name-save');
       if (countNameBytes() > nameMaxBytes()) return; /* the button is disabled; belt and braces */
       btn.disabled = true;
       try {
         await api('/api/name', { display_name: input.value });
         state.display_name = input.value.trim();
-        headerName.textContent = 'Node ' + state.node_id + ' / ' + state.display_name;
+        updateHeader();
         btn.textContent = 'Saved';
         countNameBytes();
       } catch (e) {
@@ -622,16 +960,18 @@ const $ = s => document.querySelector(s);
     function closeSettings() { infoDrawer.hidden = true; }
 
     document.addEventListener('DOMContentLoaded', async () => {
-      backBtn.style.display = 'none';
       sendBtn.disabled = true;
       byteCounter.textContent = '0 characters';
+      byteCounter.hidden = true;
       settingsBtn.onclick = showSettings;
+      headerOpen.onclick = showSettings;
       $('#name-save').onclick = saveName;
-      $('#auth-submit').onclick = submitAuth;
-      $('#auth-cancel').onclick = closeAuth;
-      $('#auth-pass').onkeydown = e => { if (e.key === 'Enter') submitAuth(); };
+      $('#new-dm-btn').onclick = openRecipientPicker;
+      $('#recipient-close').onclick = () => { $('#recipient-modal').hidden = true; };
+      $('#login-form').onsubmit = e => { e.preventDefault(); submitLogin(); };
+      $('#login-register').onclick = registerAccount;
       $('#wait-now').onclick = () => { if (waitTimer) { clearTimeout(waitTimer); waitTimer = 0; } waitRetry(); };
-      $('#wait-leave').onclick = () => { closeWait(); openAuth(); authNote('Left the queue. The node frees your queue slot within a minute.'); };
+      $('#wait-leave').onclick = () => { closeWait(); signedOut(); $('#login-note').textContent = 'Left the queue. The node frees your queue slot within a minute.'; };
       $('#cap-save').onclick = async () => {
         try {
           const res = await api('/api/auth/cap', { cap: Number($('#cap-input').value) });
@@ -649,17 +989,24 @@ const $ = s => document.querySelector(s);
         } catch (e) { $('#admin-user-note').textContent = 'Clear failed'; }
       };
       $('#auth-open').onclick = async () => {
-        if (!auth.signed_in) { openAuth(); return; }
+        if (!auth.signed_in) return;
         try { await api('/api/logout', {}); } catch (e) {}
-        auth = { ...auth, signed_in: false, admin: false, user: '', sessions: 0 };
-        renderAuth();
+        hadSession = false;
+        signedOut();
       };
       $('#name-input').addEventListener('input', countNameBytes);
       closeDrawer.onclick = closeSettings;
-      backBtn.onclick = () => chatPane.classList.remove('mobile-chat');
+      backBtn.onclick = closeChat;
       sendBtn.onclick = sendMessage;
       msgInput.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } };
-      searchInput.addEventListener('input', () => { const term = searchInput.value.trim().toLowerCase(); document.querySelectorAll('.chat-row').forEach(row => { row.style.display = row.textContent.toLowerCase().includes(term) ? '' : 'none'; }); });
+      searchInput.addEventListener('input', renderList);
+      document.querySelectorAll('.chip').forEach(chip => {
+        chip.onclick = () => {
+          filter = chip.dataset.filter;
+          document.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === chip));
+          renderList();
+        };
+      });
       try {
         await refresh();
         window.meshPollTimer = setInterval(refresh, 2000);

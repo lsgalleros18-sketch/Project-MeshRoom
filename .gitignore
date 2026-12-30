@@ -11,6 +11,8 @@ tests/host/test_sdtest
 .vscode/launch.json
 .vscode/ipch
 .claude/settings.local.json
+admin_password.txt
+src/builtin_admin.h
 
 .venv/
 tests/host/test_filter

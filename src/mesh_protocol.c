@@ -77,7 +77,7 @@ bool mesh_data_payload_decode(const uint8_t *p, size_t n, mesh_data_view_t *out)
     if (!nn || nn > MESH_MAX_NAME_BYTES || n < nn + 3 || !mesh_utf8_valid(p + 1, nn, false)) return false;
     size_t tn = p[nn + 1];
     if (!tn || tn > mesh_max_message_bytes(nn) || n != nn + tn + 2 || !mesh_utf8_valid(p + nn + 2, tn, true)) return false;
-    *out = (mesh_data_view_t){(const char *)(p + 1), nn, (const char *)(p + nn + 2), tn, NULL, 0}; return true;
+    *out = (mesh_data_view_t){(const char *)(p + 1), nn, (const char *)(p + nn + 2), tn, NULL, 0, NULL, 0}; return true;
 }
 
 bool mesh_node_id_is_broadcast(const char *id) { return id && strcmp(id, MESH_BROADCAST_ID) == 0; }
@@ -87,6 +87,15 @@ unsigned mesh_group_deliveries(const char *to)
     return to && strcmp(to, "#all") == 0 ? 1u : 0u;
 }
 bool mesh_node_id_equal(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }
+
+bool mesh_message_visible(const char *viewer, bool broadcast, bool outgoing,
+                          const char *owner, const char *to)
+{
+    if (!viewer || !*viewer) return false;
+    if (broadcast) return true;
+    if (outgoing) return owner && *owner && strcmp(owner, viewer) == 0;
+    return to && *to && strcmp(to, viewer) == 0;
+}
 
 bool mesh_node_id_encode(const char *id, uint8_t out[MESH_NODE_ID_LEN])
 {
@@ -249,43 +258,60 @@ bool mesh_v3_payload_encode(const char *name, const char *text, uint8_t *out,
 bool mesh_v3_payload_encode_to(const char *name, const char *text, const char *to,
                                uint8_t *out, size_t cap, size_t *out_len)
 {
+    return mesh_v3_payload_encode_to_from(name, text, to, NULL, out, cap, out_len);
+}
+
+bool mesh_v3_payload_encode_to_from(const char *name, const char *text, const char *to,
+                                    const char *from, uint8_t *out, size_t cap, size_t *out_len)
+{
     if (!name || !text || !out || !out_len) return false;
     size_t nn = strlen(name), tn = strlen(text), ln = to ? strlen(to) : 0;
-    size_t need = 2 + nn + tn + (ln ? 1 + ln : 0);
+    size_t fn = from ? strlen(from) : 0;
+    /* Both tails are length-prefixed even when empty, so recipient and sender
+     * are unambiguous. Every node must run this payload format. */
+    size_t need = 2 + nn + tn + 1 + ln + 1 + fn;
     if (!nn || nn > MESH_V3_MAX_NAME_BYTES || !tn || tn > MESH_V3_MAX_TEXT_BYTES ||
-        ln > MESH_V3_MAX_TO_BYTES || need > MESH_V3_MAX_PAYLOAD || need > cap ||
+        ln > MESH_V3_MAX_TO_BYTES || fn > MESH_V3_MAX_TO_BYTES ||
+        need > MESH_V3_MAX_PAYLOAD || need > cap ||
         !mesh_utf8_valid((const uint8_t *)name, nn, false) ||
         !mesh_utf8_valid((const uint8_t *)text, tn, true) ||
-        (ln && !mesh_utf8_valid((const uint8_t *)to, ln, false))) return false;
+        (ln && !mesh_utf8_valid((const uint8_t *)to, ln, false)) ||
+        (fn && !mesh_utf8_valid((const uint8_t *)from, fn, false))) return false;
     out[0] = (uint8_t)nn;
     memcpy(out + 1, name, nn);
     out[nn + 1] = (uint8_t)tn;
     memcpy(out + nn + 2, text, tn);
-    if (ln) {
-        out[nn + tn + 2] = (uint8_t)ln;
-        memcpy(out + nn + tn + 3, to, ln);
-    }
+    size_t pos = nn + tn + 2;
+    out[pos++] = (uint8_t)ln;
+    if (ln) { memcpy(out + pos, to, ln); pos += ln; }
+    out[pos++] = (uint8_t)fn;
+    if (fn) memcpy(out + pos, from, fn);
     *out_len = need;
     return true;
 }
 
-/* Recipient is an optional tail, so a frame from an older node still parses. */
+/* Recipient and sender are length-prefixed tails; the format has no older
+ * layout, so nodes on different builds do not share messages. */
 bool mesh_v3_payload_decode(const uint8_t *p, size_t n, mesh_data_view_t *out)
 {
-    if (!p || !out || n < 4) return false;
+    if (!p || !out || n < 6) return false;
     size_t nn = p[0];
-    if (!nn || nn > MESH_V3_MAX_NAME_BYTES || n < nn + 3) return false;
+    if (!nn || nn > MESH_V3_MAX_NAME_BYTES || n < nn + 5) return false;
     size_t tn = p[nn + 1];
-    if (!tn || tn > MESH_V3_MAX_TEXT_BYTES || n < nn + tn + 2) return false;
+    if (!tn || tn > MESH_V3_MAX_TEXT_BYTES || n < nn + tn + 4) return false;
     if (!mesh_utf8_valid(p + 1, nn, false) || !mesh_utf8_valid(p + nn + 2, tn, true)) return false;
-    size_t base = nn + tn + 2, ln = 0;
-    if (n > base) {
-        ln = p[base];
-        if (!ln || ln > MESH_V3_MAX_TO_BYTES || n != base + 1 + ln) return false;
-        if (!mesh_utf8_valid(p + base + 1, ln, false)) return false;
-    }
+    size_t pos = nn + tn + 2, ln = 0, fn = 0;
+    const char *to = NULL, *from = NULL;
+    ln = p[pos++];
+    if (ln > MESH_V3_MAX_TO_BYTES || n < pos + ln) return false;
+    if (ln) { if (!mesh_utf8_valid(p + pos, ln, false)) return false; to = (const char *)(p + pos); pos += ln; }
+    if (n <= pos) return false;
+    fn = p[pos++];
+    if (fn > MESH_V3_MAX_TO_BYTES || n != pos + fn) return false;
+    if (fn) { if (!mesh_utf8_valid(p + pos, fn, false)) return false; from = (const char *)(p + pos); }
+    if (n != pos + fn) return false;
     *out = (mesh_data_view_t){(const char *)(p + 1), nn, (const char *)(p + nn + 2), tn,
-                              ln ? (const char *)(p + base + 1) : NULL, ln};
+                              to, ln, from, fn};
     return true;
 }
 
@@ -402,6 +428,17 @@ size_t mesh_v3_max_message_bytes(size_t nn)
 {
     if (!nn || nn > MESH_V3_MAX_NAME_BYTES || MESH_V3_MAX_PAYLOAD <= 2 + nn) return 0;
     size_t room = MESH_V3_MAX_PAYLOAD - 2 - nn;
+    return room < MESH_V3_MAX_TEXT_BYTES ? room : MESH_V3_MAX_TEXT_BYTES;
+}
+
+size_t mesh_v3_max_dm_message_bytes(size_t nn)
+{
+    if (!nn || nn > MESH_V3_MAX_NAME_BYTES) return 0;
+    /* Sealed DM: 29 bytes envelope; reserve the largest to and from tails. */
+    size_t sealed_room = MESH_V3_MAX_PAYLOAD - (MESH_DM_SEALED_HEADER + MESH_V3_TAG_SIZE);
+    size_t inner_overhead = 2 + nn + 2 * (1 + MESH_V3_MAX_TO_BYTES);
+    if (sealed_room <= inner_overhead) return 0;
+    size_t room = sealed_room - inner_overhead;
     return room < MESH_V3_MAX_TEXT_BYTES ? room : MESH_V3_MAX_TEXT_BYTES;
 }
 

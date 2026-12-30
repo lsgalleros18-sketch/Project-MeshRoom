@@ -9,7 +9,7 @@
  * the host suite compile this same file, so the verifier, the lockout and the
  * session rules are tested, not just compiled. */
 
-#define MESH_AUTH_MAX_USERS 4
+#define MESH_AUTH_MAX_USERS 8
 #define MESH_AUTH_MAX_SESSIONS 8
 #define MESH_AUTH_WAIT_MAX 3
 #define MESH_AUTH_NAME 24
@@ -24,7 +24,7 @@
  * client once a login page is allowed to take a second. */
 #define MESH_AUTH_ITERATIONS 10000u
 
-#define MESH_AUTH_IDLE_MS (5u * 60u * 1000u)
+#define MESH_AUTH_IDLE_MS (30u * 60u * 1000u)
 #define MESH_AUTH_LOCK_MS (5u * 60u * 1000u)
 #define MESH_AUTH_FAIL_MAX 5
 #define MESH_AUTH_CHALLENGE_MS 60000u
@@ -37,6 +37,7 @@ typedef struct {
     char display[MESH_AUTH_DISPLAY];
     bool admin;
     bool enabled;
+    bool builtin;
     uint8_t salt[MESH_AUTH_SALT];
     uint8_t verifier[MESH_AUTH_VERIFIER];
     uint8_t fails;
@@ -94,6 +95,12 @@ void mesh_auth_init(mesh_auth_t *auth, unsigned session_cap);
 /* Changes the cap at runtime, clamped to 4-8. Lowering it closes the sessions
  * that sat in slots which no longer exist; returns the cap actually applied. */
 unsigned mesh_auth_set_cap(mesh_auth_t *auth, unsigned session_cap);
+bool mesh_auth_name_valid(const char *name);
+/* Built-in admin is present on every boot and cannot be removed, disabled,
+ * demoted, or have its display name changed. Its password can change; the
+ * firmware persists that change and factory reset restores the build default. */
+bool mesh_auth_add_builtin_admin(mesh_auth_t *auth, const uint8_t salt[MESH_AUTH_SALT],
+                                 const uint8_t verifier[MESH_AUTH_VERIFIER]);
 bool mesh_auth_add_user(mesh_auth_t *auth, const char *name, bool admin,
                         const uint8_t salt[MESH_AUTH_SALT], const uint8_t verifier[MESH_AUTH_VERIFIER]);
 const mesh_auth_user_t *mesh_auth_user(const mesh_auth_t *auth, const char *name);

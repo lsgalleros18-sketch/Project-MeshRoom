@@ -237,7 +237,7 @@ static void process_serial_line(char *line)
         char display_name[MESH_MAX_NAME_BYTES+1];mesh_web_copy_name(display_name);
         uint32_t handle=mesh_web_reserve_outbound(destination,to,text,display_name,NULL);
         if(handle==0||handle==UINT32_MAX||handle==UINT32_MAX-1){printf("[TX] Send rejected: local history or status capacity is full.\n");return;}
-        if (!mesh_send(destination, to, NULL, (const uint8_t *)text, strlen(text), handle, NULL, NULL)){
+        if (!mesh_send(destination, to, NULL, NULL, (const uint8_t *)text, strlen(text), handle, NULL, NULL)){
             mesh_web_cancel_outbound(handle);
             printf("[TX] Send rejected: check message size, pending slots, and queue capacity.\n");
         }else mesh_web_finalize_outbound(handle);

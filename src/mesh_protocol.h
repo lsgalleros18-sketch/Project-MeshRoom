@@ -46,7 +46,8 @@ typedef struct {
 /* `to` names the account on the destination node that a message is for, or is
  * NULL/empty when the message is addressed to the node as a whole. */
 typedef struct { const char *name; size_t name_length; const char *text; size_t text_length;
-                 const char *to; size_t to_length; } mesh_data_view_t;
+                 const char *to; size_t to_length;
+                 const char *from; size_t from_length; } mesh_data_view_t;
 /* An identity record: algorithm byte, then node + issued + public key +
  * signature. Only the signed form exists; an unsigned claim could never be
  * pinned to a node, so it would not be addressable. */
@@ -77,6 +78,10 @@ bool mesh_node_id_is_broadcast(const char *id);
  * the same message again for each of them. */
 unsigned mesh_group_deliveries(const char *to);
 bool mesh_node_id_equal(const char *a, const char *b);
+/* A signed-in viewer sees broadcasts and only the private messages it sent or
+ * received. Admins get no extra visibility. */
+bool mesh_message_visible(const char *viewer, bool broadcast, bool outgoing,
+                          const char *owner, const char *to);
 bool mesh_node_id_encode(const char *id, uint8_t out[MESH_NODE_ID_LEN]);
 bool mesh_node_id_numeric_valid(const char *id);
 bool mesh_utf8_valid(const uint8_t *text, size_t length, bool allow_message_controls);
@@ -180,6 +185,10 @@ bool mesh_v3_payload_encode(const char *name, const char *text, uint8_t *out,
 /* Same, with the optional recipient account appended as <to_len><to>. */
 bool mesh_v3_payload_encode_to(const char *name, const char *text, const char *to,
                                uint8_t *out, size_t capacity, size_t *out_length);
+/* Same, with sender account appended after the recipient tail. */
+bool mesh_v3_payload_encode_to_from(const char *name, const char *text, const char *to,
+                                    const char *from, uint8_t *out, size_t capacity,
+                                    size_t *out_length);
 bool mesh_v3_identity_decode(const uint8_t *payload, size_t length,
                              mesh_identity_view_t *out);
 bool mesh_v3_sealed_dm_encode(const uint8_t nonce[MESH_V3_NONCE_SIZE],
@@ -205,6 +214,8 @@ bool mesh_v3_payload_decode(const uint8_t *payload, size_t length,
                             mesh_data_view_t *out);
 /* Longest text that fits beside a name of this length, capped by C.1. */
 size_t mesh_v3_max_message_bytes(size_t name_length);
+/* Longest text that fits a sealed DM with the largest account names. */
+size_t mesh_v3_max_dm_message_bytes(size_t name_length);
 bool mesh_v3_mailbox_encode(uint8_t op, uint16_t sender_node, uint32_t message_id,
                             uint8_t out[MESH_MAILBOX_QUERY_SIZE]);
 bool mesh_v3_mailbox_decode(const uint8_t *payload, size_t length, uint8_t *op,

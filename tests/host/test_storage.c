@@ -38,6 +38,18 @@ int main(void)
     strcpy(in.recipient,"alice");
     assert(mesh_storage_serialize(&in,2,3,4,line,sizeof(line),&length));
     assert(mesh_storage_parse(line,length,&out,NULL,NULL,NULL)&&!strcmp(out.recipient,"alice"));
+    /* Sender and owner survive a reboot, so recovered DMs stay private. */
+    strcpy(in.recipient,"bob");strcpy(in.sender,"alice");strcpy(in.owner,"alice");
+    in.direction[0]=0;strcpy(in.direction,"outgoing");
+    assert(mesh_storage_serialize(&in,2,3,4,line,sizeof(line),&length));
+    assert(mesh_storage_parse(line,length,&out,NULL,NULL,NULL)&&
+           !strcmp(out.recipient,"bob")&&!strcmp(out.sender,"alice")&&!strcmp(out.owner,"alice"));
+    assert(mesh_message_visible("alice",false,true,out.owner,out.recipient));
+    assert(!mesh_message_visible("bob",false,true,out.owner,out.recipient));
+    assert(!mesh_message_visible("admin",false,true,out.owner,out.recipient));
+    strcpy(in.sender,"");strcpy(in.owner,"");in.direction[0]=0;strcpy(in.direction,"incoming");
+    strcpy(in.recipient,"alice");
+    assert(mesh_storage_serialize(&in,2,3,4,line,sizeof(line),&length));
     char *field=strstr(line,",\"to\":");assert(field);
     char *close=strchr(field,'}');assert(close);
     size_t head=(size_t)(field-line),tail=length-head-(size_t)(close-field);

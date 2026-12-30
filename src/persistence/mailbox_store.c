@@ -233,11 +233,12 @@ void mailbox_resend_pending_receipt(uint16_t node)
 }
 
 /* Read state for the web task; `mark` is the recipient's explicit read. Mail
- * addressed to an account is only that account's (or an admin's) to see or
- * mark; node-wide mail has no account and is visible on the node. */
+ * addressed to an account belongs only to that account; admins get no extra
+ * access to other users' DMs. */
 int mailbox_receipt(uint16_t sender_node, uint32_t message_id,
                     const char *viewer, bool admin, bool mark)
 {
+    (void)admin;
     int state = MESH_WEB_RECEIPT_ABSENT;
     bool changed = false;
     uint16_t sender_id = 0;
@@ -246,7 +247,7 @@ int mailbox_receipt(uint16_t sender_node, uint32_t message_id,
         mesh_mailbox_entry_t *e = &s_mailbox.entries[i];
         if (!e->used || e->message_id != message_id) continue;
         if (sender_node && e->sender_node != sender_node) continue;
-        if (e->recipient[0] && !admin && strcmp(e->recipient, viewer) != 0) {
+        if (e->recipient[0] && strcmp(e->recipient, viewer) != 0) {
             state = MESH_WEB_RECEIPT_FORBIDDEN;
             break;
         }

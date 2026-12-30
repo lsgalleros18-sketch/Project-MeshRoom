@@ -46,19 +46,30 @@ bool mesh_identity_observe(mesh_identity_table_t *table, uint16_t node,
 }
 
 bool mesh_identity_node(const mesh_identity_table_t *table, const char *user,
-                        uint32_t now_ms, uint16_t *node)
+                        uint16_t node, uint32_t now_ms)
 {
     if (!table || !user || !*user || !node) return false;
-    const mesh_identity_entry_t *newest = NULL;
     for (unsigned i = 0; i < MESH_IDENTITY_LIMIT; ++i) {
         const mesh_identity_entry_t *e = &table->entries[i];
-        if (!e->used || !e->verified || expired(e, now_ms) ||
-            strcmp(e->user, user) != 0) continue;
-        if (!newest || (int32_t)(e->seen_ms - newest->seen_ms) > 0) newest = e;
+        if (!e->used || !e->verified || expired(e, now_ms)) continue;
+        if (e->node == node && strcmp(e->user, user) == 0) return true;
     }
-    if (!newest) return false;
-    *node = newest->node;
-    return true;
+    return false;
+}
+
+size_t mesh_identity_accounts(const mesh_identity_table_t *table, uint32_t now_ms,
+                              mesh_identity_account_t *out, size_t capacity)
+{
+    if (!table || !out || !capacity) return 0;
+    size_t count = 0;
+    for (unsigned i = 0; i < MESH_IDENTITY_LIMIT && count < capacity; ++i) {
+        const mesh_identity_entry_t *e = &table->entries[i];
+        if (!e->used || !e->verified || expired(e, now_ms)) continue;
+        mesh_identity_account_t *row = &out[count++];
+        row->node = e->node;
+        snprintf(row->user, sizeof row->user, "%s", e->user);
+    }
+    return count;
 }
 
 bool mesh_identity_user(const mesh_identity_table_t *table, uint16_t node,

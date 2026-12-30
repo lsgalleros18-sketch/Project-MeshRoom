@@ -115,6 +115,25 @@ size_t neighbours_for_web(mesh_web_neighbour_t *out, size_t capacity)
     return count;
 }
 
+/* Verified accounts heard from peers, for the recipient picker. */
+size_t accounts_for_web(mesh_web_account_t *out, size_t capacity)
+{
+    if (!out || !s_neighbour_mutex) return 0;
+    mesh_identity_account_t rows[MESH_IDENTITY_LIMIT];
+    size_t count = 0;
+    xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
+    count = mesh_identity_accounts(&s_identity, (uint32_t)(esp_timer_get_time() / 1000),
+                                   rows, MESH_IDENTITY_LIMIT);
+    xSemaphoreGive(s_neighbour_mutex);
+    if (count > capacity) count = capacity;
+    for (size_t i = 0; i < count; ++i) {
+        out[i].node = rows[i].node;
+        snprintf(out[i].user, sizeof out[i].user, "%s", rows[i].user);
+        out[i].display[0] = 0;
+    }
+    return count;
+}
+
 /* Live link-state rows for the web task, which cannot touch the radio task's
  * table. Expiry already ran in radio_task; this only filters. */
 size_t route_for_web(mesh_route_entry_t *out, size_t capacity)

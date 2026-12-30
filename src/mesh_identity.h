@@ -38,9 +38,15 @@ bool mesh_identity_observe(mesh_identity_table_t *table, uint16_t node,
                            const char *user, size_t length, bool verified,
                            uint32_t now_ms);
 
-/* Newest unexpired VERIFIED node announcing this account. False when none. */
+/* True when this (user, node) pair has an unexpired verified announcement.
+ * Matching on both lets the same username exist on two nodes. */
 bool mesh_identity_node(const mesh_identity_table_t *table, const char *user,
-                        uint32_t now_ms, uint16_t *node);
+                        uint16_t node, uint32_t now_ms);
+
+typedef struct { uint16_t node; char user[MESH_V3_MAX_TO_BYTES + 1]; } mesh_identity_account_t;
+/* Every verified, unexpired (user, node) pair, for the recipient picker. */
+size_t mesh_identity_accounts(const mesh_identity_table_t *table, uint32_t now_ms,
+                              mesh_identity_account_t *out, size_t capacity);
 
 /* Newest unexpired account known to live on this node, verified or not. */
 bool mesh_identity_user(const mesh_identity_table_t *table, uint16_t node,

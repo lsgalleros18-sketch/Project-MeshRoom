@@ -2,11 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="theme-color" content="#0B0E14" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
   <title>Project Meshroom</title>
-    <link rel="stylesheet" href="app.css" />
-
+  <link rel="stylesheet" href="app.css" />
 </head>
 <body>
   <div class="setup-screen" id="setup-screen" hidden>
@@ -19,61 +18,108 @@
         <label class="auth-field">Node ID<input id="setup-node-id" inputmode="numeric" pattern="[0-9]{1,4}" maxlength="4" required /></label>
         <small class="byte-hint">The ID is used for routing and must be unique in the mesh.</small>
         <label class="auth-field">Node name<input id="setup-display-name" maxlength="20" required /></label>
+        <h2 class="setup-section">Create an admin account (optional)</h2>
+        <p class="auth-note">Leave all three fields empty to use the built-in admin account.</p>
+        <label class="auth-field">Username<input id="setup-admin-user" maxlength="23" autocomplete="username" autocapitalize="none" spellcheck="false" /></label>
+        <label class="auth-field">Password<input id="setup-admin-pass" type="password" autocomplete="new-password" /></label>
+        <label class="auth-field">Confirm password<input id="setup-admin-confirm" type="password" autocomplete="new-password" /></label>
         <p class="setup-note" id="setup-note"></p>
         <button class="name-save" type="submit">Continue setup</button>
       </form>
     </div>
   </div>
-  <div class="app-shell">
-    <div class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <span class="sidebar-title">Project Meshroom</span>
-        <div class="search-wrap">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          </svg>
-          <input type="text" id="search-input" class="search-input" placeholder="Search conversations..." aria-label="Search conversations" />
-        </div>
-        <div class="chat-list" id="chat-list"></div>
-      </div>
+  <div class="setup-screen" id="login-screen" hidden>
+    <div class="setup-card">
+      <div class="setup-mark">MR</div>
+      <h1>Sign in to MeshRoom</h1>
+      <p class="auth-note">The MeshRoom Wi-Fi is open to everyone, but reading and sending messages needs your own account. Sign in or create one.</p>
+      <form id="login-form">
+        <label class="auth-field">Username<input id="login-user" maxlength="23" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+        <label class="auth-field">Password<input id="login-pass" type="password" autocomplete="current-password" required /></label>
+        <p class="setup-note" id="login-note"></p>
+        <button class="name-save" type="submit">Sign in</button>
+        <button class="name-save secondary" type="button" id="login-register" hidden>Create account</button>
+      </form>
     </div>
-    <div class="chat-pane" id="chat-pane">
-      <div class="chat-header">
-        <div class="header-left">
-          <button class="back-btn" id="back-btn" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="current" stroke-width="2"><line x1="18" y1="15" x2="12" y2="9"></line><polyline points="20 6 9 17 3 3"></polyline></svg></button>
-          <div class="header-meta">
-            <span class="header-name" id="header-name">Project Meshroom</span>
-            <span class="header-status"><span class="status-indicator" id="status-indicator"></span>Connecting…</span>
-          </div>
+  </div>
+  <div class="app-shell" id="app-shell" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-top">
+          <h1 class="sidebar-title">Messages</h1>
+          <button class="icon-btn" id="new-dm-btn" type="button" aria-label="New direct message" title="New direct message">+</button>
+          <button class="icon-btn" id="settings-btn" type="button" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"></line><circle cx="9" cy="7" r="2.4" fill="#000"></circle><line x1="4" y1="17" x2="20" y2="17"></line><circle cx="15" cy="17" r="2.4" fill="#000"></circle></svg></button>
         </div>
-        <div class="header-right">
-          <button class="settings secondary" id="settings-btn" aria-label="Settings">Settings</button>
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16" y2="16"></line></svg>
+          <input type="text" id="search-input" class="search-input" placeholder="Search" aria-label="Search conversations" autocomplete="off" />
+        </div>
+        <div class="nearby" id="nearby-row" aria-label="Nearby nodes" hidden></div>
+        <div class="filters" id="filters" role="tablist" aria-label="Conversation filters">
+          <button class="chip active" type="button" data-filter="all">All</button>
+          <button class="chip" type="button" data-filter="unread">Unread</button>
+          <button class="chip" type="button" data-filter="direct">Direct</button>
         </div>
       </div>
+      <div class="chat-list" id="chat-list"></div>
+    </aside>
+    <main class="chat-pane" id="chat-pane">
+      <header class="chat-header">
+        <button class="back-btn" id="back-btn" type="button" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 5 8 12 15 19"></polyline></svg></button>
+        <button class="header-center" id="header-open" type="button" aria-label="Open node info">
+          <span class="avatar sm" id="header-avatar">MR</span>
+          <span class="header-meta">
+            <span class="header-name" id="header-name">MeshRoom</span>
+            <span class="header-status"><span class="status-indicator" id="status-indicator"></span><span id="conn-text">Connecting…</span></span>
+          </span>
+        </button>
+        <span class="header-spacer"></span>
+      </header>
       <div class="messages-stream" id="messages-stream"><p id="live" class="empty-state">Connecting to MeshRoom…</p></div>
-      <div class="time-divider" id="time-divider">---</div>
+      <div class="time-divider" id="time-divider" hidden></div>
       <div class="composer-bar">
         <small id="send-error" class="byte-hint warn" role="status"></small>
         <div class="pill-input-box">
-          <textarea id="msg-input" class="msg-input" placeholder="Write a message" aria-label="Message"></textarea>
-          <small class="byte-hint" id="byte-counter">0 characters</small>
-          <button class="send-icon-btn" id="send-btn" aria-label="Send message" title="Send message" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="m22 2-7 20-4-9-9-4Z"></path></svg></button>
+          <textarea id="msg-input" class="msg-input" rows="1" placeholder="Message" aria-label="Message"></textarea>
+          <small class="byte-hint" id="byte-counter" hidden>0 characters</small>
+          <button class="send-icon-btn" id="send-btn" type="button" aria-label="Send message" title="Send message" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg></button>
         </div>
       </div>
-    </div>
+    </main>
   </div>
   <div class="info-drawer" id="info-drawer" hidden>
-    <div class="info-header"><span id="info-title">Node Information</span><button class="close-icon" id="close-drawer" aria-label="Close">×</button></div>
-    <div class="info-body"><div class="info-avatar-lg" id="info-avatar">MN</div><div class="info-card"><div class="info-row"><strong>Node ID:</strong> <span id="info-node-id">—</span></div><div class="info-row"><strong>Display Name:</strong> <span class="name-field"><input id="name-input" class="name-input" aria-label="Display name" /><small id="name-bytes" class="byte-hint">0 bytes</small></span></div><button id="name-save" class="name-save">Save name</button><div class="info-row"><strong>Admin:</strong> <span id="info-auth">not signed in</span> <button id="auth-open" class="name-save">Sign in</button></div><p id="profile-line" class="byte-hint"></p><div id="admin-users-panel" hidden><div class="info-row"><strong>Sessions:</strong> <span id="info-sessions">—</span></div><div class="info-row"><strong>Retry queue:</strong> <span id="info-waiting">0</span></div><div class="info-row"><input id="cap-input" type="number" min="4" max="8" step="1" value="7" class="name-input" aria-label="Session cap" /><button id="cap-save" class="name-save">Set cap</button><button id="history-clear" class="name-save secondary">Clear history</button><button id="reg-save" class="name-save secondary">Allow self-registration</button></div><div id="admin-users-list"></div><div class="info-row"><input id="admin-display" class="name-input" placeholder="Display name" aria-label="Display name" /><input id="admin-user-pass" type="password" class="name-input" placeholder="New password" aria-label="New password" /></div><div class="info-row"><small id="admin-user-note" class="byte-hint"></small></div><p id="radio-info" class="byte-hint"></p></div><div class="info-row"><strong>Radio:</strong> <span id="info-radio">—</span></div><div class="info-row"><strong>Storage:</strong> <span id="info-storage">—</span></div><div class="info-row"><strong>Mailbox:</strong> <span id="info-mailbox">0</span></div></div><div class="info-card"><div class="info-row"><strong>Neighbours:</strong> <span id="info-neighbours">—</span></div><div id="neighbour-list"></div></div><div class="info-card"><div class="info-row"><strong>Routes:</strong> <span id="info-routes">—</span></div><div id="route-list"></div></div></div>
+    <div class="info-header"><span id="info-title">Node Information</span><button class="close-icon" id="close-drawer" type="button" aria-label="Close">×</button></div>
+    <div class="info-body">
+      <div class="info-avatar-lg" id="info-avatar">MN</div>
+      <div class="info-card">
+        <div class="info-row"><strong>Node ID:</strong> <span id="info-node-id">—</span></div>
+        <div class="info-row"><strong>Display Name:</strong> <span id="name-display"></span><span class="name-field" id="name-field"><input id="name-input" class="name-input" aria-label="Display name" /><small id="name-bytes" class="byte-hint">0 bytes</small></span></div>
+        <button id="name-save" class="name-save" type="button">Save name</button>
+        <div class="info-row"><strong>Admin:</strong> <span id="info-auth">not signed in</span> <button id="auth-open" class="name-save" type="button">Sign in</button></div>
+        <p id="profile-line" class="byte-hint"></p>
+        <div id="admin-users-panel" hidden>
+          <div class="info-row"><strong>Sessions:</strong> <span id="info-sessions">—</span></div>
+          <div class="info-row"><strong>Retry queue:</strong> <span id="info-waiting">0</span></div>
+          <div class="info-row"><input id="cap-input" type="number" min="4" max="8" step="1" value="7" class="name-input" aria-label="Session cap" /><button id="cap-save" class="name-save" type="button">Set cap</button><button id="history-clear" class="name-save secondary" type="button">Clear history</button><button id="reg-save" class="name-save secondary" type="button">Allow self-registration</button></div>
+          <div id="admin-users-list"></div>
+          <div class="info-row"><input id="admin-display" class="name-input" placeholder="Display name" aria-label="Display name" /><input id="admin-user-pass" type="password" class="name-input" placeholder="New password" aria-label="New password" /></div>
+          <div class="info-row"><small id="admin-user-note" class="byte-hint"></small></div>
+          <p id="radio-info" class="byte-hint"></p>
+        </div>
+        <div class="info-row"><strong>Radio:</strong> <span id="info-radio">—</span></div>
+        <div class="info-row"><strong>Storage:</strong> <span id="info-storage">—</span></div>
+        <div class="info-row"><strong>Mailbox:</strong> <span id="info-mailbox">0</span></div>
+      </div>
+      <div class="info-card"><div class="info-row"><strong>Neighbours:</strong> <span id="info-neighbours">—</span></div><div id="neighbour-list"></div></div>
+      <div class="info-card"><div class="info-row"><strong>Routes:</strong> <span id="info-routes">—</span></div><div id="route-list"></div></div>
+    </div>
   </div>
-  <div class="auth-modal" id="auth-modal" hidden>
+  <div class="auth-modal" id="recipient-modal" hidden>
     <div class="auth-card">
-      <h2 id="auth-title">Admin sign in</h2>
-      <p class="auth-note" id="auth-note">Chat stays open to everyone. This session is only for admin actions.</p>
-      <label class="auth-field">User<input id="auth-user" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" /></label>
-      <label class="auth-field">Password<input id="auth-pass" type="password" autocomplete="current-password" /></label>
-      <div class="auth-actions"><button id="auth-submit" class="name-save">Sign in</button><button id="auth-register" class="name-save secondary" hidden>Create account</button><button id="auth-cancel" class="settings secondary">Cancel</button></div>
+      <h2>New direct message</h2>
+      <p class="auth-note">Pick an account. Accounts on this node and known peer accounts are listed.</p>
+      <div id="recipient-list" class="recipient-list"></div>
+      <div class="auth-actions"><button id="recipient-close" class="settings secondary" type="button">Cancel</button></div>
     </div>
   </div>
   <div class="auth-modal" id="wait-page" hidden>
@@ -81,10 +127,9 @@
       <h2 id="wait-title">All sessions are in use</h2>
       <p class="auth-note" id="wait-note">This page retries on its own.</p>
       <p class="auth-note" id="wait-position"></p>
-      <div class="auth-actions"><button id="wait-now" class="name-save">Try now</button><button id="wait-leave" class="settings secondary">Leave</button></div>
+      <div class="auth-actions"><button id="wait-now" class="name-save" type="button">Try now</button><button id="wait-leave" class="settings secondary" type="button">Leave</button></div>
     </div>
   </div>
   <script src="app.js"></script>
-
 </body>
 </html>

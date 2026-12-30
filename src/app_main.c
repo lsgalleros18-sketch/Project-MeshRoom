@@ -105,6 +105,7 @@ void app_main(void)
     mesh_web_set_neighbours_source(neighbours_for_web);
     mesh_web_set_route_source(route_for_web);
     mesh_web_set_receipt_source(mailbox_receipt);
+    mesh_web_set_accounts_source(accounts_for_web);
     mesh_web_set_airtime_source(web_airtime_wait);
     mesh_radio_use(mesh_radio_sx1278());
 

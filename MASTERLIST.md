@@ -1,7 +1,7 @@
 # PROJECT MESHROOM — MASTER LIST AND HOW IT WORKS
 
-**Version 1.9 (tracked) — November 23, 2026**
-**Supersedes v1.8 (November 23, 2026)**
+**Version 1.11 (tracked) — December 29, 2026**
+**Supersedes v1.10 (December 29, 2026)**
 
 This is the working plan and the status record in one file. Every requirement
 carries a box you can tick. Nothing is ticked without the evidence named in
@@ -11,6 +11,52 @@ Part 0.
 Work order comes from PART 6; no gate stands in front of it. A frozen spec in C.1
 counts only where the item itself is a freeze/define deliverable; it never
 ticks an implementation item.
+
+## CHANGES IN VERSION 1.11
+
+- Built-in admin `admin` with default password `admin!?` exists on every build
+  and every boot; `admin_password.txt` still overrides the default. Existing
+  configured nodes get it after reflash without a factory reset and keep their
+  accounts. The built-in admin can change its password; the salt and verifier
+  are saved in NVS (`admin_s`/`admin_v`), and factory reset restores `admin!?`.
+- Setup admin account is optional: all three fields blank skips it, a partly
+  filled form shows an error. Self-registration stays on by default and always
+  creates normal users; first-user admin promotion is removed.
+- Full-screen setup, login, waiting and recipient views scroll vertically and
+  center the card only when it fits, so the setup button is reachable on phones,
+  with the keyboard open, and in landscape.
+- Host and browser tests updated; firmware built; real hardware untested.
+
+## CHANGES IN VERSION 1.10
+
+- Access rule clarified: anyone can join the open `MeshRoom` Wi-Fi and create an
+  account, but everyone must sign in before reading or sending messages.
+- Server-side auth on every `/api` route that reads or changes user data (401
+  when signed out). Only the page, captive checks, setup (unconfigured node),
+  auth state, login challenge, login and register stay public. Signed-out
+  `/api/state` exposes only what login and setup need.
+- Sessions use a 30-minute sliding idle timeout; authenticated requests,
+  including the status poll, refresh both the server session and the cookie.
+  The web UI shows a full-screen Sign in / Create account page and clears
+  records, peers, drafts, read markers, `lastSeq` and Local Room data on
+  logout, expiry or user switch.
+- Accounts: registration is on by default (admin can close it), up to 8
+  accounts (`MESH_AUTH_MAX_USERS`), existing accounts kept. The `admin!?`
+  default is removed; setup requires creating an admin and the built-in admin
+  exists only if `admin_password.txt` is present at build time (superseded in
+  v1.11: the built-in admin always exists and setup admin is optional). A
+  configured node with no admin makes the next registered account admin.
+- Identity and DMs: sender username travels in the payload and history, threads
+  and replies use the sender account, `user@node` matching uses `(user, node)`,
+  same-node DMs are delivered locally, admins get no DM bypass, owner/sender
+  persist across recovery, and every non-broadcast private message is sealed
+  over radio with no plaintext fallback. The composer offers a recipient picker.
+- Payload format: v3 data payload now always ends with length-prefixed `to` and
+  `from` tails (`[name_len][name][text_len][text][to_len][to][from_len][from]`).
+  Older v3 firmware cannot decode it, so **all nodes must be reflashed together**.
+  DM text limit is `min(120, 128 - node name bytes)` with 23-character account
+  names: 108 bytes for a 20-byte node name (12 bytes lost); names up to 8 bytes
+  lose nothing. Host and browser tests updated; firmware built; hardware untested.
 
 ## CHANGES IN VERSION 1.9
 
@@ -257,9 +303,12 @@ Rules frozen with it:
   and does not relay.
 - **Replay:** 64-counter sliding window per `tx_node`, persisted before a
   packet is accepted or relayed.
-- **Payload:** `name_len(1) + name(≤20) + text_len(1) + text(≤120)` = ≤142
-  bytes, inside the 209 available. ACK payloads carry `ack_origin_node(2) +
-  ack_origin_seq(8)` = 10 bytes.
+- **Payload:** `name_len(1) + name(≤20) + text_len(1) + text(≤120) +
+  to_len(1) + to(≤23) + from_len(1) + from(≤23)`; the `to` and `from` tails are
+  always present and may be empty. Broadcasts keep the 120-byte text ceiling;
+  sealed DMs reserve the 29-byte envelope plus both tails, so DM text is
+  `min(120, 128 - node name bytes)` = 108 bytes for a 20-byte name. ACK payloads
+  carry `ack_origin_node(2) + ack_origin_seq(8)` = 10 bytes.
 - **Reserved nickname check** and the 120/20-byte limits are enforced before
   serialisation: reject, never truncate.
 - **Compatibility:** v3 is not readable by v2 firmware. All nodes are
@@ -283,10 +332,11 @@ Rules frozen with it:
   is the same command with the new key. The store path itself needs hardware,
   so this is `B` only.
 - [~] `I,B` No WPA2 on any node (decision 2026-11-23): the AP is open and the
-  public chat is joinable by anyone in range. There is no reset action over the
-  network (`POST /api/factory-reset` and its handler removed 2026-11-23; reset
-  is BOOT held 5 s). `POST /api/name` can still rename the node over the open
-  AP until the shared admin account (§8) exists.
+  anyone in range can join the Wi-Fi and create an individual account, but
+  reading or sending messages requires signing in; there is no anonymous chat.
+  There is no reset action over the network (`POST /api/factory-reset` and its
+  handler removed 2026-11-23; reset is BOOT held 5 s). Renaming the node
+  requires an admin session.
 - [ ] Admin login, login rate limit, admin actions gated by that login.
 - [x] `I,B` Factory reset authorised by physical presence only (BOOT held 5 s;
   no reset route on the network, 2026-11-23).
@@ -322,11 +372,11 @@ Starting values are unchanged. The right-hand column is the enforcement status.
 | Storage-job queue | 8 | `[~]` 16 |
 | Log queue | 32 | `[ ]` no log queue; `printf` |
 | Broadcast history | 500 × ≤256 B (128 KiB) | `[ ]` 100 records in RAM + SD segments |
-| Accounts / sessions / waiting | 32 / 7 / 16 | `[ ]` |
+| Accounts / sessions / waiting | 8 / 7 / 3 | `[x] I,B` accounts capped at 8 (`MESH_AUTH_MAX_USERS`), sessions 4–8, 3 waiters |
 | Inbox per user / per node | 32 / 128 | `[ ]` |
 | Sender queue / lifetimes | 64, 7 d / 14–30 d | `[ ]` |
 | Failed-status retention | 24 h | `[ ]` |
-| Session idle timeout | 5 min | `[ ]` |
+| Session idle timeout | 30 min sliding | `[x] H, I,B` refreshed by authenticated requests and polling, cookie `Max-Age` refreshed |
 | Web request deadline | 10 s | `[ ]` |
 | Radio TX timeout | 10 s | `[x]` `I,B` computed from time-on-air + margin |
 | TX attempts / retry delays | 3 / 1 s, 2 s ±25 % | `[~]` 3 attempts, 2/4/8 s |
@@ -459,7 +509,7 @@ Tag format `[release | phase]`.
 - [x] [V1|P3] Key rotation procedure. `I` Generate `openssl rand -hex 32`, run `key set <64 hex>` on every node (each one stores it and reboots), then compare the `[CRYPTO] Key fingerprint` line on each: they must match, and a node still on the old key shows a different fingerprint and its frames fail authentication. Rotating a node's identity key is followed on its peers by `identity forget <node>`, which drops the old pin so the next signed record re-pins.
 - [-] [V1|P3] WPA2-PSK access point (rejected 2026-11-23: the AP stays open by decision).
 - [-] [V1|P3] WPA2 setup/recovery over USB serial (no passphrase exists; rejected 2026-11-23).
-- [x] [V1|P3] Open-AP behaviour: the AP is open and the public chat is joinable by anyone in range.
+- [x] [V1|P3] Open-AP behaviour: the AP is open, so anyone in range can join the Wi-Fi and create an account, but everyone must sign in before reading or sending messages.
 - [~] [V1|P3] Factory reset over local USB only (BOOT held 5 s; the network
   reset route was removed 2026-11-23); admin settings are still missing until
   the shared admin account exists (V2).
@@ -474,7 +524,7 @@ Tag format `[release | phase]`.
 - [x] [V1|P3] No secrets or message contents logged.
 - [x] [V1|P3] Shared-key trust limit documented.
 - [x] [V2|P4] `H, I,B` Admin actions require the shared admin account (§8); the AP itself stays open.
-- [x] [V2|P4] Salted hashes and standard sessions. `H, I,B` 16-byte per-node salt, 10 000-round verifier, 32-hex session tokens with 5-minute idle, one session table for every account.
+- [x] [V2|P4] Salted hashes and standard sessions. `H, I,B` 16-byte per-node salt, 10 000-round verifier, 32-hex session tokens with a 30-minute sliding idle timeout refreshed by authenticated requests and polling, one session table for every account.
 - [ ] [V2|P5] Node key pair and authenticated node records.
 - [ ] [V2|P5] Enrolment, key-change warning, revocation.
 - [x] [V2|P5] User records signed by the home node. `H, I,B` Each node signs its account announcements with its own ECDSA P-256 key (algorithm byte 1 in `MESH_TYPE_IDENTITY`); a peer pins that key per node and refuses a record signed by any other, so holding the shared mesh key no longer lets a node speak for another.
@@ -495,40 +545,40 @@ challenge-response, or admin login is allowed over local USB only. Everything
 else is a normal login — session, token, idle timeout and lockout come from the
 user-session code, not a second path.
 
-- [x] Admin account and user management. `H, I,B` 4 account slots in NVS, `POST /api/users` creates: the first admin needs no session, and every later user needs an admin session. `GET /api/users` lists each account with `admin`, `enabled` and `display`; `POST /api/users/remove` and `/api/users/password` remove an account or rotate its password; `/api/users/enable`, `/api/users/role` and `/api/users/display` disable/re-enable, promote/demote and set the chat name. A disabled account cannot log in, a role change ends that account's sessions, and the last enabled admin can be neither disabled nor demoted. Persistence: NVS `u<i>_e`/`u<i>_d` alongside the existing keys, all six erased together on remove.
+- [x] Admin account and user management. `H, I,B` 8 account slots in NVS (`MESH_AUTH_MAX_USERS`), existing accounts are kept. The built-in `admin` exists on every boot and every build with the default password `admin!?`; `admin_password.txt` overrides the default at build time. Setup may create an extra admin or skip all three fields; accounts from the login page are always normal users and the first user is never made admin automatically. The built-in admin can change its password, stored in NVS (`admin_s`/`admin_v`) across reboots; factory reset restores `admin!?`. `POST /api/users` creates users and needs an admin session. `GET /api/users` lists each account with `admin`, `enabled` and `display`; `POST /api/users/remove` and `/api/users/password` remove an account or rotate its password (including the built-in admin); `/api/users/enable`, `/api/users/role` and `/api/users/display` disable/re-enable, promote/demote and set the chat name. A disabled account cannot log in, a role change ends that account's sessions, and the last enabled admin can be neither disabled nor demoted. Persistence: NVS `u<i>_e`/`u<i>_d` alongside the existing keys, all six erased together on remove.
 - [x] [V2|P4] Shared admin account: identical username and password on every node, `role=admin`. `H, I,B` One account format on every node; `admin` is a per-account flag in `src/mesh_auth.h`.
 - [x] [V2|P4] Admin password hashed at provisioning with a per-node salt; plaintext never stored, printed or logged. `H, I,B` `mesh_auth_kdf` = 10 000 x SHA-256(salt||pw) with a 16-byte per-node salt; NVS holds salt+verifier only (`auth_save_locked`).
 - [x] [V2|P4] Admin login never puts the password on the network in clear (challenge-response, or local USB only). `H, I,B` `GET /api/login/challenge` returns salt + 16 random bytes, the page answers `HMAC(verifier, challenge)`; the challenge is consumed once. The password itself never leaves the browser.
-- [~] [V2|P4] Admin-only actions: factory reset, rename node, storage self-test, clear history, radio settings. Chat stays open to everyone. `I,B` Rename, storage self-test, the session cap, `POST /api/history/clear` and the user-management routes answer 401 without an admin session; reset stays physical. Radio settings are read-only over the AP (`GET /api/radio`, frequency/power/SF/BW/key fingerprint) and are changed from the USB CLI (`radio freq|power`) by decision D6, so a wrong value cannot silently take the node off the mesh from Wi-Fi. Clear-history empties the RAM log every browser reads and leaves the SD archive alone. Chat is untouched.
-- [x] [V2|P4] Admin session reuses the user session code: 5-minute idle timeout, token dies on logout and restart. `H, I,B` One session table for everyone: 5-minute idle (`MESH_AUTH_IDLE_MS`), `POST /api/logout`, RAM-only so a restart drops every token.
+- [~] [V2|P4] Admin-only actions: factory reset, rename node, storage self-test, clear history, radio settings. Anyone can join the open Wi-Fi and create an account, but chat is not anonymous: every `/api` route that reads or changes user data requires a signed-in account and answers 401 when signed out. `I,B` Rename, storage self-test, the session cap, `POST /api/history/clear` and the user-management routes answer 401 without an admin session; reset stays physical. Radio settings are read-only over the AP (`GET /api/radio`, frequency/power/SF/BW/key fingerprint) and are changed from the USB CLI (`radio freq|power`) by decision D6, so a wrong value cannot silently take the node off the mesh from Wi-Fi. Clear-history empties the RAM log every browser reads and leaves the SD archive alone. Signed-out `/api/state` exposes only what the login and setup screens need.
+- [x] [V2|P4] Admin session reuses the user session code: 30-minute sliding idle timeout, token dies on logout and restart. `H, I,B` One session table for everyone: 30-minute idle (`MESH_AUTH_IDLE_MS`), every authenticated request refreshes the session and cookie `Max-Age`, `POST /api/logout`, RAM-only so a restart drops every token.
 - [x] [V2|P4] 5 failed admin logins lock the account for 5 minutes; failures logged without the password. `H` Per-user counter, 5th failure sets a 5-minute lock that even a correct proof cannot pass; the log line carries the username only.
 - [x] [V2|P4] Re-provisioning a factory-reset node restores the same admin credentials, not a new password. `H, I,B` Nothing on the node ever generates a password; provisioning hashes what the operator types, so re-entering the same one restores the same account.
-- [x] Multiple users per node. `H, I,B` Up to `MESH_AUTH_MAX_USERS` accounts, each with its own salt, verifier and role.
+- [x] Multiple users per node. `H, I,B` Up to 8 accounts (`MESH_AUTH_MAX_USERS`), each with its own salt, verifier and role; existing accounts are kept on upgrade.
 - [x] Login, password, display name per user. `H, I,B` Login and password are per account; each account also stores a `display` name (NVS `u<i>_d`) that overrides the node name in outgoing chat: the web sender resolves it from the session cookie and passes it as the v3 payload name, and the CLI keeps the node name when nobody is signed in. `POST /api/users/display` sets or clears it, validated like a node name (reserved nicknames refused).
-- [x] Private inbox and history per user. `H, I,B` `/api/messages` filters on the session cookie: a signed-in non-admin sees its own sent records (tagged with the account that sent them), records addressed to its account, and node-wide traffic; an admin sees everything, and with no accounts chat stays open as before. The `to` account travels in the v3 data payload and in the SD record, and the UI prefixes the recipient on each addressed message.
+- [x] Private inbox and history per user. `H, I,B` `/api/messages` and `/api/send` require a valid session. A signed-in user sees broadcasts and the DMs that user sent or received; admins get no bypass and see no other users' DMs; signed-out clients see nothing. The sender username travels in the v3 data payload (`from` tail), is stored with the recipient (`to`) and owner in history, and threads and replies use the sender account so replies reach the right user. Same-node DMs are delivered locally without LoRa. Recovery keeps owner and sender, so privacy survives a reboot and mailbox replay/held sealed messages keep their owner. Every non-broadcast private message is sealed over radio with no plaintext fallback. The UI offers a recipient picker from known accounts.
 - [x] Login/logout/tokens/rate limiting/lockout. `H, I,B` `/api/login`, `/api/logout`, 32-hex random tokens, 5-failure lockout as the rate limit.
 - [x] 7 sessions including admin, configurable 4–8. `H, I,B` Default 7; `mesh_auth_init` and `mesh_auth_set_cap` clamp to 4–8, the cap is stored in NVS as `session_cap` and restored by `auth_load`, and an admin sets it with `POST /api/auth/cap` or the drawer's Set cap field. Lowering it closes the sessions in slots that no longer exist, so the live count can never exceed the configured cap.
 - [x] Bounded waiting queue. `H` 3 waiters, 1-based position, 60 s expiry, 503 past the bound.
 - [x] Waiting-page connection limit. `I,B` The session cap is configurable 4-8 (NVS `session_cap`, `POST /api/auth/cap`, drawer Set cap) and is shown in `/api/auth` and the profile line, so the limit is visible before it is hit. A queued login leaves the sign-in modal for a waiting page showing queue position, retrying itself every 3 s (10 s when the queue is full, which says so plainly) with Try now and Leave; the credentials stay in the page so the retry does not re-post the account. The socket ceiling is still the httpd limit with LRU purge.
-- [x] 5-minute idle timeout. `H` Idle expires exactly at `MESH_AUTH_IDLE_MS`; the status poll uses `mesh_auth_peek` so it cannot keep a session alive.
-- [x] Defined reconnect behaviour. `I,B` Written procedure, one case each: (1) *cookie still valid* - the 3 s status poll re-reads `/api/auth`, the session is refreshed by `mesh_auth_peek` only when the cookie is present, and the UI stays signed in; (2) *cookie dead* (idle timeout 5 min, logout, reboot, or the account was removed/disabled) - `/api/auth` answers `signed_in:false`, the UI drops to the signed-out state, hides the admin panel and offers Sign in again, and any queued retry re-runs the challenge from the start; (3) *all sessions in use* - the login answers `queued` with a position, the waiting page retries every 3 s (10 s once the 3-slot queue is full), and the first retry that gets a session closes the waiting page and returns to chat with the credentials the page kept; (4) *refused or locked while waiting* - locked, removed or disabled accounts leave the waiting page and land back on the sign-in modal with the reason (`locked`, `invalid_credentials`), never a silent spinner. Nothing auto-reconnects a dropped LoRa link; the neighbour table ages entries out instead.
+- [x] 30-minute sliding idle timeout. `H` Idle expires exactly at `MESH_AUTH_IDLE_MS` (30 min); authenticated requests, including the status poll, refresh the session and cookie (`auth_require`), so an active session stays alive.
+- [x] Defined reconnect behaviour. `I,B` Written procedure, one case each: (1) *cookie still valid* - the 3 s status poll re-reads `/api/auth`, authenticated requests including polling refresh the session and cookie, and the UI stays signed in; (2) *cookie dead* (idle timeout 30 min, logout, reboot, or the account was removed/disabled) - `/api/auth` answers `signed_in:false`, the UI drops to the full-screen sign-in page, clears records, peers, drafts, read markers, `lastSeq` and Local Room data, hides the chat UI and admin panel, and any queued retry re-runs the challenge from the start; (3) *all sessions in use* - the login answers `queued` with a position, the waiting page retries every 3 s (10 s once the 3-slot queue is full), and the first retry that gets a session closes the waiting page and returns to chat with the credentials the page kept; (4) *refused or locked while waiting* - locked, removed or disabled accounts leave the waiting page and land back on the sign-in modal with the reason (`locked`, `invalid_credentials`), never a silent spinner. Nothing auto-reconnects a dropped LoRa link; the neighbour table ages entries out instead.
 - [x] Passwords never over LoRa. `I,B` No frame carries a password or verifier; the verifier never leaves NVS.
-- [x] `username@nodeID` addresses. `H, I,B` `mesh_recipient_split` parses `alice@1234` (or a bare `1234`/`*`), the UI and CLI both accept it, and the sender checks the account is currently announced *and signature-verified* by that node before reserving anything, so an unknown or unverified recipient answers 422 `unknown_recipient` instead of sending to nobody. The account name travels as an optional tail byte-string in the v3 data payload, so records from a node without this feature still decode.
+- [x] `username@nodeID` addresses. `H, I,B` `mesh_recipient_split` parses `alice@1234` (or a bare `1234`/`*`), the UI and CLI both accept it, and the sender checks the account is currently announced *and signature-verified* by that node before reserving anything, so an unknown or unverified recipient answers 422 `unknown_recipient` instead of sending to nobody. `mesh_identity_node()` matches on `(user, node)`, so the same username on two different nodes does not collide. Both `to` and `from` account names travel as length-prefixed tails in every v3 data payload; older firmware cannot decode this format, so all nodes must be reflashed together.
 - [x] Signed user identity record. `H, I,B` `MESH_TYPE_IDENTITY` announces each enabled local account at boot and with every HELLO. Algorithm byte 1 is ECDSA P-256 over `"MeshRoom-id-1" || node || len || user || issued`; the record carries node, issue time, the 64-byte public key and the 64-byte signature, so a node holding only the shared mesh key can no longer speak for another node. Only the signed form exists: an unsigned claim could never be pinned to a node, so the algorithm 0 branch was removed and such a record is refused. Each node generates its key once into NVS `id_priv` and prints its fingerprint at boot and from the `identity` command; peers pin the first key they see per node (`pk<node>` in NVS, 64 bytes) and refuse a different one, with `identity forget <node>` to re-pin after a deliberate rotation. Tests: `test_protocol` (signed round trip, length and node refusal, signed-bytes layout), `test_crypto` (verify under the right key, tampered signature and message refused), `test_identity` (unverified records are never used for addressing).
 - [x] Per-user profile with presence. `I,B` The drawer shows the signed-in account, its node and its session slot (`Signed in as alice on node 1234 - 1 of 7 sessions`) from `/api/auth`, and the neighbour list shows the account each heard node serves plus its live/two-way state and bars. Presence is "heard recently" (D4): an identity older than 1 hour stops being shown and stops being addressable.
-- [~] [V3] Self-registration with approval. `I,B` `POST /api/auth/register` creates a plain (never admin) account from the browser's salt and verifier, and is refused with 403 `registration_closed` unless an admin has turned it on with `POST /api/users/registration` (NVS `self_reg`, default off, exposed as `registration_open` and a drawer toggle). There is no approval step: an open node admits the account immediately, which is why it ships closed.
+- [~] [V3] Self-registration with approval. `I,B` `POST /api/auth/register` creates a plain (never admin) account from the browser's salt and verifier, and is refused with 403 `registration_closed` when an admin has turned it off with `POST /api/users/registration` (NVS `self_reg`, default on, exposed as `registration_open` and a drawer toggle). There is no approval step: an open node admits the account immediately. A user created on the login page never becomes an admin.
 
 ### 9. Private messages and status
 - [x] [V2|P6] Send to a specific node (numeric node ID and `username@nodeID`). `I,B` A bare id reaches the node, `user@node` reaches one account on it; the recipient is carried in the payload and stored on the record.
 - [x] [V2|P6] First DM protected beyond the mesh layer. `H, I,B` An addressed DM is sealed to the destination node's identity key before it leaves (`mesh_v3_sealed_dm_encode`), so a relay or any other node in range sees ciphertext only.
-- [x] [V2|P6] Document DM packet and ACK formats. `I` In C.1 and `mesh_protocol.h`: a DM is a v3 DATA frame whose payload is either `[name_len][name][text_len][text][to_len][to]` (node-wide, `to` optional) or `[0xF0][nonce 12][AES-GCM ciphertext+tag]` with the readable form as the plaintext; an ACK is a v3 ACK frame whose payload is `[origin_node u16][origin_seq u64]`, naming the message it confirms.
+- [x] [V2|P6] Document DM packet and ACK formats. `I` In C.1 and `mesh_protocol.h`: a DM is a v3 DATA frame whose payload is either `[name_len][name][text_len][text][to_len][to][from_len][from]` (empty tails allowed) or `[0xF0][nonce 12][AES-GCM ciphertext+tag]` with the readable form as the plaintext; all non-broadcast private messages are sealed, and clear unicast payloads are dropped on receive; an ACK is a v3 ACK frame whose payload is `[origin_node u16][origin_seq u64]`, naming the message it confirms.
 - [~] [V2|P6] State machine: queued/sending/sent/awaiting/delivered/failed exist; no seen/expired.
 - [~] [V2|P6] Temporary states have timeouts (ACK path only).
 - [x] [V2|P6] Bounded retries, no endless ACKs (3 attempts).
 - [x] [V2|P6] One delivery ACK per message.
 - [ ] [V2|P6] Read receipts batched/optional.
 - [x] [V2|P6] No ACK for broadcasts.
-- [x] [V2|P6] 120-byte DM limit, reject not truncate. `H, I,B` `MESH_V3_MAX_TEXT_BYTES` is 120, `/api/send` and the CLI reject longer text with `message_too_long`, and the UI refuses to send past the byte counter instead of cutting the message.
+- [x] [V2|P6] DM byte limit, reject not truncate. `H, I,B` Broadcasts keep `MESH_V3_MAX_TEXT_BYTES` = 120; sealed DMs reserve the envelope and both account tails, so the DM text limit is `min(120, 128 - node name bytes)` (108 bytes for a 20-byte name; names up to 8 bytes keep 120). `/api/send` and the CLI reject longer text with `message_too_long`, and the UI refuses to send past the byte counter instead of cutting the message.
 - [x] [V2|P10] E2E DM protection. `H, I,B` DMs are sealed with AES-256-GCM under a key derived (static-static ECDH + HKDF-SHA256) from the destination node's identity key plus the destination account's salt, so no relay or third node can read the name, text or account, and a send without the destination's pinned key is refused rather than downgraded. Per-account keys mean compromise of one account's DM key does not expose other accounts' DMs; forward secrecy is implemented. A sealed send also queues the sender's signed identity record first, and a receiver that cannot open an envelope yet (no pin after a reboot) holds it for 30 s in `mesh_hold` and opens it the moment the record lands.
 - [~] [V2|P10] Wrong-recipient, modified-message, invalid-key tests. `H` Host tests cover a modified sealed payload (tag mismatch), a truncated envelope, a record signed by another key, and a copy of a message addressed to someone else being invisible to a non-admin. Nothing runs on target yet.
 
@@ -810,7 +860,7 @@ grep -c '^- \[ \]' MASTERLIST.md          # open
 | 2026-11-23 | 61 | 54 | 170 | Reset is physical only: the unauthenticated `POST /api/factory-reset` route, its handler and the web UI button are gone (`src/mesh_web.c`, `src/web/index.html`, assets regenerated); the existing BOOT-held-5-s path (`reset_button_task` in `main.c`) is the only reset. Gate 12 is `[x]`; gate 18 is `[~]` because `POST /api/name` still renames over the open AP. |
 | 2026-11-23 | 61 | 53 | 171 | Radio transport interface landed: `mesh_radio.h` defines init/send/poll/version, `mesh_radio.c` holds the selected backend (a safe refusing default when none is set), and the SX1278 driver moved out of `main.c` into `mesh_radio_sx1278.c` unchanged except that poll now returns one frame (CRC and oversized frames are dropped in the backend). `main.c` lost about 470 lines and calls `mesh_radio()` only. New `test_radio` (16 asserts) drives a fake backend through the table; `pio run` and all eight host suites pass. The mock transport still needs this swap point.
 | 2026-11-23 | 59 | 52 | 174 | Loop fixed: the V1 gate no longer needs accounts. Gates 12 and 18 now require that no admin or reset action exists on the network in V1 — reset and admin settings are local USB only, authorised by physical access, and the unauthenticated `POST /api/factory-reset` is removed. The shared admin account is tagged `[V2|P4]` everywhere (§7, §8, Phase 3/4 text), so the V1 gate can pass before Phase 4 starts.
-| 2026-11-23 | 59 | 52 | 173 | Plan decision: one shared admin account for the whole mesh. The admin is an ordinary account with `role=admin` in the same users table as chat users, with the same username and password on every node, hashed per node with a per-node salt at provisioning; sessions, idle timeout and lockout reuse the user session code. Because the AP is open and the UI is plain HTTP, login is a challenge-response or local USB only, so the password never goes over the network in clear. Admin-only actions are reset, rename, storage self-test, clear history and radio settings; chat stays open to everyone. Eight boxes added in §7 and §8; gates 12 and 18 now name that account. |
+| 2026-11-23 | 59 | 52 | 173 | Plan decision: one shared admin account for the whole mesh. The admin is an ordinary account with `role=admin` in the same users table as chat users, with the same username and password on every node, hashed per node with a per-node salt at provisioning; sessions, idle timeout and lockout reuse the user session code. Because the AP is open and the UI is plain HTTP, login is a challenge-response or local USB only, so the password never goes over the network in clear. Admin-only actions are reset, rename, storage self-test, clear history and radio settings; the AP stays open so anyone can join and create an account, but chat requires a signed-in account. Eight boxes added in §7 and §8; gates 12 and 18 now name that account. |
 | 2026-11-23 | 59 | 52 | 165 | Plan decision: no node requires a network password. Every WPA2 requirement is rephrased as "admin access needs a logged-in user (V2 Phase 4) or local USB", gate items 12, 18 and A.2 item 1 follow, the H7 bench check drops WPA2 association, and the WPA2 boxes stay open only as their removal record. Stale boxes fixed: `[V1|P0]` pin versions is `[x]` (`platformio.ini`), and the harness is 7 targets / 275 asserts (crypto suite counted; all seven pass here with `make -C tests/host -B test`). |
 | 2026-11-23 | 58 | 52 | 166 | The WPA2-PSK AP passphrase is removed (`src/mesh_web.c`): `WIFI_AUTH_OPEN`, no generated secret, no NVS key and no serial print. This follows the plan's "public chat on open WiFi" item, so the four WPA2 boxes reopened, the USB setup path is rejected, and the open-AP box is now ticked; gate item 18 is back to open because nothing authenticates a client. `POST /api/factory-reset` is still unauthenticated (it needs `{"confirm":"RESET"}`), so on an open AP it is reachable by anyone in range. |
 | 2026-11-22 | 61 | 55 | 161 | Packet-acceptance layer added (`mesh_filter.h/.c`) and covered by 64 new host asserts: 8192-entry duplicate cache with 10-minute expiry (millisecond-clock wrap included), 64-packet replay window per transmitter (63-behind accept, 64-behind stale, per-node isolation, bounded table), and 256-value counter blocks that never wrap at the top of the range. All six suites pass here and `pio run` succeeds. Nothing is persisted or wired into the firmware yet, so no security box is closed. |

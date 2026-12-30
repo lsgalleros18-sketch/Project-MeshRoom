@@ -90,5 +90,6 @@ void copy_node_id(char id[MESH_NODE_ID_LEN + 1]);
 /* Live rows for the web task, which cannot touch the radio task's tables. */
 size_t neighbours_for_web(mesh_web_neighbour_t *out, size_t capacity);
 size_t route_for_web(mesh_route_entry_t *out, size_t capacity);
+size_t accounts_for_web(mesh_web_account_t *out, size_t capacity);
 
 #endif

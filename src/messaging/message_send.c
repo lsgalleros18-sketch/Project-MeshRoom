@@ -42,7 +42,8 @@ static bool dm_key(uint16_t peer_node, const char *account_name, uint8_t flags,
 }
 
 static bool seal_dm(const char *destination, const char *to, const char *from,
-                    const char *text, uint8_t *out, size_t cap, size_t *out_len)
+                    const char *account, const char *text, uint8_t *out, size_t cap,
+                    size_t *out_len)
 {
     uint8_t inner[MESH_V3_MAX_PAYLOAD], nonce[MESH_V3_NONCE_SIZE], sealed[MESH_V3_MAX_PAYLOAD];
     uint8_t aad[MESH_DM_SEALED_AAD_SIZE + 2];
@@ -50,7 +51,7 @@ static bool seal_dm(const char *destination, const char *to, const char *from,
     size_t inner_length = 0;
     uint16_t node = node_number(destination);
     if (!node || !dm_key(node, to, MESH_V3_FLAG_EPHEMERAL, &key) ||
-        !mesh_v3_payload_encode_to(from, text, to, inner, sizeof inner, &inner_length)) return false;
+        !mesh_v3_payload_encode_to_from(from, text, to, account, inner, sizeof inner, &inner_length)) return false;
     esp_fill_random(nonce, sizeof nonce);
     dm_aad(s_self_node, aad);
     if (!mesh_crypto_aead_seal(&key, nonce, aad, sizeof aad, inner, inner_length, sealed)) return false;
@@ -120,37 +121,41 @@ bool send_control_frame(mesh_v3_frame_t *frame)
     return true;
 }
 
-bool mesh_send(const char *destination, const char *to, const char *sender_name, const uint8_t *payload, size_t length, uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error)
+bool mesh_send(const char *destination, const char *to, const char *sender_name, const char *sender_account, const uint8_t *payload, size_t length, uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error)
 {
     bool broadcast = mesh_node_id_is_broadcast(destination);
     if(error)*error=MESH_WEB_SEND_INTERNAL;
     char active_name[MESH_MAX_NAME_BYTES + 1]; mesh_web_copy_name(active_name);
     const char *from = sender_name && *sender_name ? sender_name : active_name;
     /* An account recipient must be one the destination has announced, or the
-     * message would be addressed to a mailbox that node does not host. */
+     * message would be addressed to a mailbox that node does not host. The
+     * check matches both user and node so duplicate names elsewhere cannot
+     * shadow this recipient. */
     if (to && *to) {
-        uint16_t host = 0; bool known;
+        bool known;
+        uint16_t node = node_number(destination);
         xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
-        known = mesh_identity_node(&s_identity, to, (uint32_t)(esp_timer_get_time() / 1000), &host);
+        known = mesh_identity_node(&s_identity, to, node, (uint32_t)(esp_timer_get_time() / 1000));
         xSemaphoreGive(s_neighbour_mutex);
-        if (!known || broadcast || host != node_number(destination)) {
+        if (!known || broadcast) {
             if (error) *error = MESH_WEB_SEND_UNKNOWN_RECIPIENT;
             return false;
         }
     }
     uint8_t encoded[MESH_V3_MAX_PAYLOAD]; size_t encoded_length = 0;
     if ((!broadcast && !mesh_node_id_numeric_valid(destination)) || !payload || length == 0) return false;
-    if (to && *to) {
+    if (!broadcast) {
         /* A peer that just booted has not pinned our key yet, so our signed
          * record goes out ahead of the envelope. */
-        if (strlen(from) <= MESH_V3_MAX_TO_BYTES) (void)queue_identity(from);
-        /* A per-account DM must never leave in clear: without the destination's
-         * pinned key the send is refused rather than downgraded. */
-        if (!seal_dm(destination, to, from, (const char *)payload, encoded, sizeof encoded, &encoded_length)) {
+        const char *announce = sender_account && *sender_account ? sender_account : from;
+        if (strlen(announce) <= MESH_V3_MAX_TO_BYTES) (void)queue_identity(announce);
+        /* Every private message leaves sealed; without the destination's
+         * pinned key the send is refused rather than sent in clear. */
+        if (!seal_dm(destination, to, from, sender_account, (const char *)payload, encoded, sizeof encoded, &encoded_length)) {
             if (error) *error = MESH_WEB_SEND_UNKNOWN_RECIPIENT;
             return false;
         }
-    } else if (!mesh_v3_payload_encode_to(from, (const char *)payload, to, encoded, sizeof(encoded), &encoded_length)) return false;
+    } else if (!mesh_v3_payload_encode_to_from(from, (const char *)payload, to, sender_account, encoded, sizeof(encoded), &encoded_length)) return false;
 
     xSemaphoreTake(s_manager_mutex, portMAX_DELAY);
     if (strcmp(s_node_id, "NODE_UNSET") == 0 || s_self_node == 0) { xSemaphoreGive(s_manager_mutex); return false; }

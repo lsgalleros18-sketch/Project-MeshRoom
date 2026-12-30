@@ -33,6 +33,7 @@ bool mesh_storage_serialize(const mesh_storage_message_t *e, uint32_t boot_id,
     size_t kind_len=bounded_length(e->kind,sizeof(e->kind)),dir_len=bounded_length(e->direction,sizeof(e->direction));
     size_t status_len=bounded_length(e->status,sizeof(e->status)),name_len=bounded_length(e->name,sizeof(e->name)),text_len=bounded_length(e->text,sizeof(e->text));
     size_t to_len=bounded_length(e->recipient,sizeof(e->recipient));
+    size_t from_len=bounded_length(e->sender,sizeof(e->sender)),owner_len=bounded_length(e->owner,sizeof(e->owner));
     bool status_ok=!strcmp(e->status,"Sending")||!strcmp(e->status,"Sent, awaiting confirmation")||
         !strcmp(e->status,"Sent")||!strcmp(e->status,"Delivered")||!strcmp(e->status,"Failed")||!strcmp(e->status,"Received");
     if (source_len==sizeof(e->source)||dest_len==sizeof(e->destination)||kind_len==sizeof(e->kind)||dir_len==sizeof(e->direction)||
@@ -45,6 +46,10 @@ bool mesh_storage_serialize(const mesh_storage_message_t *e, uint32_t boot_id,
         !mesh_utf8_valid((const uint8_t *)e->name, name_len, false) ||
         to_len==sizeof(e->recipient)||to_len>MESH_V3_MAX_TO_BYTES||
         (to_len&&!mesh_utf8_valid((const uint8_t *)e->recipient,to_len,false))||
+        from_len==sizeof(e->sender)||from_len>MESH_V3_MAX_TO_BYTES||
+        (from_len&&!mesh_utf8_valid((const uint8_t *)e->sender,from_len,false))||
+        owner_len==sizeof(e->owner)||owner_len>MESH_V3_MAX_TO_BYTES||
+        (owner_len&&!mesh_utf8_valid((const uint8_t *)e->owner,owner_len,false))||
         !mesh_utf8_valid((const uint8_t *)e->text, text_len, true)) return false;
     char json[MESH_STORAGE_RECORD_MAX]; size_t used = 0;
     if (!appendf(json, sizeof(json), &used,
@@ -59,6 +64,10 @@ bool mesh_storage_serialize(const mesh_storage_message_t *e, uint32_t boot_id,
         !append_json_string(json, sizeof(json), &used, e->text) ||
         (to_len && (!appendf(json, sizeof(json), &used, ",\"to\":") ||
                     !append_json_string(json, sizeof(json), &used, e->recipient))) ||
+        (from_len && (!appendf(json, sizeof(json), &used, ",\"from\":") ||
+                      !append_json_string(json, sizeof(json), &used, e->sender))) ||
+        (owner_len && (!appendf(json, sizeof(json), &used, ",\"owner\":") ||
+                       !append_json_string(json, sizeof(json), &used, e->owner))) ||
         !appendf(json, sizeof(json), &used, "}")) return false;
     if (used + 10 > cap || used + 10 > MESH_STORAGE_RECORD_MAX) return false;
     uint32_t crc = mesh_storage_crc32((const uint8_t *)json, used);
@@ -109,6 +118,14 @@ static bool read_optional_to(const char **p,const char *end,char *out,size_t cap
     if((size_t)(end-*p)>=6&&memcmp(*p,",\"to\":",6)==0){*p+=6;return read_json_string(p,end,out,cap);}
     return true;
 }
+static bool read_optional_log_field(const char **p,const char *end,const char *key,char *out,size_t cap)
+{
+    if(!out||cap<1)return false;
+    out[0]=0;
+    size_t k=strlen(key);
+    if((size_t)(end-*p)>=k&&memcmp(*p,key,k)==0){*p+=k;return read_json_string(p,end,out,cap);}
+    return true;
+}
 
 static bool read_json_string(const char **p,const char *end,char *out,size_t cap)
 {
@@ -138,7 +155,7 @@ bool mesh_storage_parse(const char *line,size_t length,mesh_storage_message_t *o
     size_t json_len=length-10;if(mesh_storage_crc32((const uint8_t *)line+9,json_len)!=expected)return false;
     const char *p=line+9,*end=p+json_len;uint64_t v,b,s,t,id;
     mesh_storage_message_t e={0};
-    if(!expect_text(&p,end,"{\"v\":" )||!read_number(&p,end,&v)||v!=1||!expect_text(&p,end,",\"boot_id\":" )||!read_number(&p,end,&b)||b>UINT32_MAX||!expect_text(&p,end,",\"seq\":" )||!read_number(&p,end,&s)||s>UINT32_MAX||!expect_text(&p,end,",\"t_us\":" )||!read_number(&p,end,&t)||!expect_text(&p,end,",\"type\":\"message\",\"msg_id\":" )||!read_number(&p,end,&id)||id>UINT32_MAX||!expect_text(&p,end,",\"src\":" )||!read_json_string(&p,end,e.source,sizeof(e.source))||!expect_text(&p,end,",\"dst\":" )||!read_json_string(&p,end,e.destination,sizeof(e.destination))||!expect_text(&p,end,",\"kind\":" )||!read_json_string(&p,end,e.kind,sizeof(e.kind))||!expect_text(&p,end,",\"dir\":" )||!read_json_string(&p,end,e.direction,sizeof(e.direction))||!expect_text(&p,end,",\"status\":" )||!read_json_string(&p,end,e.status,sizeof(e.status))||!expect_text(&p,end,",\"name\":" )||!read_json_string(&p,end,e.name,sizeof(e.name))||!expect_text(&p,end,",\"text\":" )||!read_json_string(&p,end,e.text,sizeof(e.text))||!read_optional_to(&p,end,e.recipient,sizeof(e.recipient))||!expect_text(&p,end,"}" )||p!=end)return false;
+    if(!expect_text(&p,end,"{\"v\":" )||!read_number(&p,end,&v)||v!=1||!expect_text(&p,end,",\"boot_id\":" )||!read_number(&p,end,&b)||b>UINT32_MAX||!expect_text(&p,end,",\"seq\":" )||!read_number(&p,end,&s)||s>UINT32_MAX||!expect_text(&p,end,",\"t_us\":" )||!read_number(&p,end,&t)||!expect_text(&p,end,",\"type\":\"message\",\"msg_id\":" )||!read_number(&p,end,&id)||id>UINT32_MAX||!expect_text(&p,end,",\"src\":" )||!read_json_string(&p,end,e.source,sizeof(e.source))||!expect_text(&p,end,",\"dst\":" )||!read_json_string(&p,end,e.destination,sizeof(e.destination))||!expect_text(&p,end,",\"kind\":" )||!read_json_string(&p,end,e.kind,sizeof(e.kind))||!expect_text(&p,end,",\"dir\":" )||!read_json_string(&p,end,e.direction,sizeof(e.direction))||!expect_text(&p,end,",\"status\":" )||!read_json_string(&p,end,e.status,sizeof(e.status))||!expect_text(&p,end,",\"name\":" )||!read_json_string(&p,end,e.name,sizeof(e.name))||!expect_text(&p,end,",\"text\":" )||!read_json_string(&p,end,e.text,sizeof(e.text))||!read_optional_to(&p,end,e.recipient,sizeof(e.recipient))||!read_optional_log_field(&p,end,",\"from\":",e.sender,sizeof(e.sender))||!read_optional_log_field(&p,end,",\"owner\":",e.owner,sizeof(e.owner))||!expect_text(&p,end,"}" )||p!=end)return false;
     e.msg_id=(uint32_t)id;e.record_boot_id=(uint32_t)b;
     char check[MESH_STORAGE_RECORD_MAX];size_t check_len;
     if(!mesh_storage_serialize(&e,(uint32_t)b,(uint32_t)s,t,check,sizeof(check),&check_len)||check_len!=length||memcmp(check,line,length))return false;

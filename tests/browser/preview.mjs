@@ -2,7 +2,7 @@ import { startMock } from './mock-server.mjs';
 
 const server = await startMock({
   provisioned: true,
-  users: [{ user: 'admin', admin: true, enabled: true, display: '' }],
+  users: [{ user: 'admin', admin: true, enabled: true, display: '', builtin: true }],
   messages: [
     {
       seq: 1, origin_seq: 1, read: false, id: 1, handle: 0, time_ms: Date.now(),

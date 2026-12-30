@@ -9,8 +9,8 @@
 #include "mesh_web.h"
 
 bool mesh_send(const char *destination, const char *to, const char *sender_name,
-               const uint8_t *payload, size_t length, uint32_t local_handle,
-               uint32_t *sent_id, mesh_web_send_error_t *error);
+               const char *sender_account, const uint8_t *payload, size_t length,
+               uint32_t local_handle, uint32_t *sent_id, mesh_web_send_error_t *error);
 
 /* One mailbox control frame: a query to a destination, or its answer back. */
 bool send_mailbox_frame(uint16_t to_node, uint8_t op, uint16_t sender_node,

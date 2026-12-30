@@ -159,10 +159,14 @@ int main(void)
     assert(admin);
     mesh_auth_logout(&auth, "02020202020202020202020202020202");
     assert(!mesh_auth_session(&auth, "02020202020202020202020202020202", t + 1000, &admin, who));
-    /* A status peek does not count as activity... */
-    assert(mesh_auth_peek(&auth, "09090909090909090909090909090909", t + 1000 + MESH_AUTH_IDLE_MS - 1, &admin, who));
-    /* ... so the idle timer still ends the session. */
-    assert(!mesh_auth_session(&auth, "09090909090909090909090909090909", t + 1000 + MESH_AUTH_IDLE_MS, &admin, who));
+    /* A real request slides the 30-minute idle timer; a status peek does not. */
+    uint32_t touch = t + 1000 + MESH_AUTH_IDLE_MS - 1000;
+    assert(mesh_auth_session(&auth, "09090909090909090909090909090909", touch, &admin, who));
+    assert(mesh_auth_peek(&auth, "09090909090909090909090909090909", touch + MESH_AUTH_IDLE_MS - 1, &admin, who));
+    assert(!mesh_auth_session(&auth, "09090909090909090909090909090909", touch + MESH_AUTH_IDLE_MS, &admin, who));
+    /* Signed-out: no cookie or an unknown token never resolves to a user. */
+    assert(!mesh_auth_session(&auth, "", touch, &admin, who));
+    assert(!mesh_auth_session(&auth, "unknown", touch, &admin, who));
 
     /* 7 sessions (the configured cap), then the bounded waiting queue. */
     mesh_auth_t full;
@@ -248,6 +252,69 @@ int main(void)
     assert(clamp.cap == 4);
     mesh_auth_init(&clamp, 99);
     assert(clamp.cap == MESH_AUTH_MAX_SESSIONS);
+
+    /* Built-in admin: present on every boot, uses one of the eight accounts,
+     * cannot be removed, disabled, demoted, or renamed, but can change its
+     * password (the firmware stores the new salt and verifier in NVS). */
+    mesh_auth_t builtin;
+    uint8_t builtin_salt[16], builtin_ver[32], osalt[16], over[32];
+    memset(builtin_salt, 0x5a, sizeof builtin_salt);
+    memset(osalt, 2, sizeof osalt);
+    mesh_auth_kdf(builtin_salt, "build password", builtin_ver);
+    mesh_auth_kdf(osalt, "other password", over);
+    mesh_auth_init(&builtin, 7);
+    assert(mesh_auth_add_builtin_admin(&builtin, builtin_salt, builtin_ver));
+    const mesh_auth_user_t *ba = mesh_auth_user(&builtin, "admin");
+    assert(ba && ba->builtin && ba->admin && ba->enabled);
+    assert(mesh_auth_provisioned(&builtin));
+    memset(random, 7, sizeof random);
+    memset(token, 7, sizeof token);
+    mesh_auth_new_challenge(&builtin, "admin", random, 100);
+    mesh_auth_proof(builtin_ver, random, proof);
+    assert(mesh_auth_login(&builtin, "admin", proof, token, 100, &pos) == MESH_AUTH_OK);
+    assert(!mesh_auth_remove_user(&builtin, "admin"));
+    assert(!mesh_auth_set_enabled(&builtin, "admin", false));
+    assert(!mesh_auth_set_admin(&builtin, "admin", false));
+    assert(!mesh_auth_set_display(&builtin, "admin", "Root"));
+    assert(!mesh_auth_set_enabled(&builtin, "admin", true));
+    assert(mesh_auth_add_builtin_admin(&builtin, builtin_salt, builtin_ver));
+    assert(mesh_auth_set_verifier(&builtin, "admin", osalt, over));
+    assert(memcmp(mesh_auth_user(&builtin, "admin")->verifier, over, sizeof over) == 0);
+    /* Changing the password ends its sessions. */
+    assert(mesh_auth_sessions_in_use(&builtin) == 0);
+    memset(random, 8, sizeof random);
+    mesh_auth_new_challenge(&builtin, "admin", random, 200);
+    mesh_auth_proof(over, random, proof);
+    assert(mesh_auth_login(&builtin, "admin", proof, token, 200, &pos) == MESH_AUTH_OK);
+    /* A reboot reloads the stored salt and verifier, not the build default. */
+    mesh_auth_t rebooted;
+    mesh_auth_init(&rebooted, 7);
+    assert(mesh_auth_add_builtin_admin(&rebooted, osalt, over));
+    assert(mesh_auth_user(&rebooted, "admin")->builtin);
+    assert(memcmp(mesh_auth_user(&rebooted, "admin")->verifier, over, sizeof over) == 0);
+    assert(!mesh_auth_set_admin(&builtin, "admin", true));
+    assert(!mesh_auth_set_admin(&builtin, "admin", true));
+    assert(!mesh_auth_add_user(&builtin, "admin", false, osalt, over));
+    assert(mesh_auth_add_user(&builtin, "alice", false, osalt, over));
+    assert(mesh_auth_add_user(&builtin, "bob", false, osalt, over));
+    assert(mesh_auth_add_user(&builtin, "carol", false, osalt, over));
+    assert(mesh_auth_add_user(&builtin, "dave", false, osalt, over));
+    assert(mesh_auth_add_user(&builtin, "eve", false, osalt, over));
+    assert(mesh_auth_add_user(&builtin, "frank", false, osalt, over));
+    assert(mesh_auth_add_user(&builtin, "grace", false, osalt, over));
+    assert(!mesh_auth_add_user(&builtin, "heidi", false, osalt, over));
+    assert(mesh_auth_name_valid("alice") && !mesh_auth_name_valid("bad name"));
+    mesh_auth_init(&builtin, 7);
+    assert(mesh_auth_add_builtin_admin(&builtin, builtin_salt, builtin_ver));
+    assert(mesh_auth_provisioned(&builtin) && mesh_auth_user(&builtin, "admin")->builtin);
+
+    /* An old stored "admin" account is replaced in place by the built-in one. */
+    mesh_auth_t replace;
+    mesh_auth_init(&replace, 7);
+    assert(mesh_auth_add_user(&replace, "admin", true, osalt, over));
+    assert(mesh_auth_add_builtin_admin(&replace, builtin_salt, builtin_ver));
+    assert(mesh_auth_user(&replace, "admin")->builtin);
+    assert(memcmp(mesh_auth_user(&replace, "admin")->verifier, builtin_ver, sizeof builtin_ver) == 0);
 
     puts("auth: all checks passed");
     return 0;

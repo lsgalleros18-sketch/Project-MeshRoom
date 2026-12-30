@@ -13,6 +13,7 @@ const ERRORS = {
   history_capacity_full: 409,
   status_capacity_full: 409,
   admin_required: 401,
+  login_required: 401,
   unknown_recipient: 422,
   invalid_credentials: 401,
   locked: 423,
@@ -20,11 +21,19 @@ const ERRORS = {
   registration_closed: 403,
   user_exists: 409,
   login_queue_full: 409,
+  setup_locked: 409,
+  invalid_node_id_or_display_name: 400,
+  reserved_name: 400,
+  invalid_admin_account: 400,
+  admin_username_reserved: 400,
+  user_limit_or_invalid_name: 409,
+  builtin_admin: 409,
 };
 
 export async function startMock(overrides = {}) {
   const state = {
     boot_id: 1,
+    setup_state: 'configured',
     node_id: '4242',
     display_name: 'Mesh',
     radio: 'Ready',
@@ -41,14 +50,15 @@ export async function startMock(overrides = {}) {
       outbox_stale_hours: 0,
       queue_persist_failed: false,
     },
-    provisioned: false,
-    signed_in: false,
-    user: '',
-    admin: false,
-    sessions: 0,
+    provisioned: true,
+    signed_in: true,
+    user: 'admin',
+    admin: true,
+    sessions: 1,
     cap: 7,
-    registration_open: false,
-    users: [],
+    registration_open: true,
+    users: [{ user: 'admin', admin: true, enabled: true, display: '', builtin: true }],
+    last_setup: null,
     messages: [],
     seq: 0,
     next_id: 0,
@@ -62,6 +72,11 @@ export async function startMock(overrides = {}) {
     neighbours_error: false,
     ...overrides,
   };
+  /* The built-in admin exists on every boot, including after factory reset. */
+  const builtin = state.users.find((u) => u.user === 'admin');
+  if (builtin) builtin.builtin = true;
+  else state.users.unshift({ user: 'admin', admin: true, enabled: true, display: '', builtin: true });
+  state.provisioned = true;
 
   const json = (data, status = 200, headers = {}) =>
     new Response(JSON.stringify(data), {
@@ -69,7 +84,7 @@ export async function startMock(overrides = {}) {
       headers: { 'content-type': 'application/json', ...headers },
     });
 
-  function addMessage({ text, outgoing = false, source = '7777', destination = '*', status, recovered = false }) {
+  function addMessage({ text, outgoing = false, source = '7777', destination = '*', status, recovered = false, ...extra }) {
     const record = {
       seq: ++state.seq,
       origin_seq: outgoing ? 0 : 1000 + state.seq,
@@ -82,7 +97,9 @@ export async function startMock(overrides = {}) {
       source: outgoing ? state.node_id : source,
       destination,
       broadcast: destination === '*',
-      to: '',
+      to: extra.to || '',
+      from: extra.from || '',
+      owner: extra.owner || (outgoing ? state.user : ''),
       sealed: false,
       name: outgoing ? state.display_name : 'Mesh',
       text,
@@ -90,11 +107,13 @@ export async function startMock(overrides = {}) {
       origin: recovered ? 'recovered' : 'ram',
       unconfirmed: false,
     };
+    Object.assign(record, extra);
     state.messages.push(record);
     return record;
   }
 
   addMessage({ text: 'hello mesh' });
+  for (const m of overrides.seed || []) addMessage(m);
 
   function fail(code) {
     return json({ error: code }, ERRORS[code] || 400);
@@ -143,7 +162,7 @@ export async function startMock(overrides = {}) {
           addMessage({ text: body.text || 'node restarted' });
         }
         for (const key of ['send_error', 'login_error', 'login_position', 'neighbours_error',
-          'provisioned', 'registration_open', 'signed_in', 'admin']) {
+          'provisioned', 'registration_open', 'signed_in', 'admin', 'user']) {
           if (key in body) state[key] = body[key];
         }
         return json({ ok: true });
@@ -151,8 +170,23 @@ export async function startMock(overrides = {}) {
 
       if (path === '/api/groups') return json([]);
 
+      const publicApi = path === '/api/state' || path === '/api/auth' || path === '/api/login' ||
+        path === '/api/login/challenge' || path === '/api/auth/register' || path === '/api/setup' || path === '/api/logout';
+      if (path.startsWith('/api/') && !publicApi) {
+        if (!state.signed_in) return json({ error: 'login_required' }, 401);
+        const adminOnly = path === '/api/users' || path === '/api/name' || path === '/api/auth/cap' ||
+          path === '/api/history/clear' || path === '/api/receipts' || path === '/api/users/registration' ||
+          path === '/api/users/remove' || path === '/api/users/password' || path === '/api/users/enable' ||
+          path === '/api/users/role' || path === '/api/users/display' || path === '/api/restore' ||
+          path === '/api/storage/test';
+        if (adminOnly && !state.admin) return fail('admin_required');
+      }
+
       if (path === '/api/state') {
+        if (state.setup_state === 'configured' && !state.signed_in)
+          return json({ setup_state: 'configured', project_name: 'Project Meshroom', boot_id: state.boot_id });
         return json({
+          setup_state: state.setup_state,
           node_id: state.node_id,
           boot_id: state.boot_id,
           display_name: state.display_name,
@@ -164,6 +198,12 @@ export async function startMock(overrides = {}) {
           read_receipts: state.read_receipts,
           storage: state.storage,
         });
+      }
+
+      if (path === '/api/accounts') {
+        return json({ accounts: state.users.filter((u) => u.enabled !== false).map((u) => ({
+          address: u.user + '@' + state.node_id, user: u.user, node: Number(state.node_id), display: u.display || '',
+        })) });
       }
 
       if (path === '/api/auth') {
@@ -244,6 +284,31 @@ export async function startMock(overrides = {}) {
         return json({ ok: true, seq: record.seq });
       }
 
+      if (path === '/api/setup' && request.method === 'POST') {
+        if (state.setup_state !== 'unconfigured') return fail('setup_locked');
+        const body = await request.json();
+        const node_id = String(body.node_id || '').trim();
+        const display_name = String(body.display_name || '').trim();
+        if (!/^[0-9]{1,4}$/.test(node_id) || Number(node_id) < 1 || Number(node_id) > 9999 || !display_name)
+          return fail('invalid_node_id_or_display_name');
+        const user = String(body.user || '').trim(), salt = String(body.salt || ''), verifier = String(body.verifier || '');
+        const hasAdmin = !!(user || salt || verifier);
+        if (hasAdmin) {
+          if (!user || !salt || !verifier) return fail('invalid_admin_account');
+          if (user.toLowerCase() === 'admin') return fail('admin_username_reserved');
+          if (!/^[A-Za-z0-9._-]{1,23}$/.test(user)) return fail('invalid_admin_account');
+          if (!/^[0-9a-f]{32}$/i.test(salt) || !/^[0-9a-f]{64}$/i.test(verifier)) return fail('invalid_admin_account');
+          if (state.users.some((u) => u.user === user)) return fail('user_exists');
+          if (state.users.length >= 8) return fail('user_limit_or_invalid_name');
+        }
+        state.node_id = node_id;
+        state.display_name = display_name;
+        state.setup_state = 'configured';
+        state.last_setup = body;
+        if (hasAdmin) state.users.push({ user, admin: true, enabled: true, display: '', builtin: false });
+        return json({ ok: true, restarting: true });
+      }
+
       if (path === '/api/login/challenge') {
         return json({ iterations: 10000, salt: '00'.repeat(16), challenge: '11'.repeat(16) });
       }
@@ -256,12 +321,13 @@ export async function startMock(overrides = {}) {
           state.login_position = 0;
           return json({ error: 'queued', position }, 202);
         }
+        const account = state.users.find((u) => u.user === body.user);
         state.signed_in = true;
         state.user = body.user;
-        state.admin = body.user === 'admin';
+        state.admin = account ? !!account.admin : body.user === 'admin';
         state.sessions = 1;
         return json({ ok: true }, 200, {
-          'set-cookie': `mr_session=${'ab'.repeat(16)}; Path=/; SameSite=Strict`,
+          'set-cookie': `mr_session=${'ab'.repeat(16)}; Path=/; Max-Age=1800; HttpOnly; SameSite=Strict`,
         });
       }
 
@@ -274,20 +340,21 @@ export async function startMock(overrides = {}) {
       }
 
       if (path === '/api/auth/register' && request.method === 'POST') {
-        if (!state.registration_open) return fail('registration_closed');
         const body = await request.json();
+        if (!state.registration_open) return fail('registration_closed');
         if (state.users.some((u) => u.user === body.user)) return fail('user_exists');
+        if (state.users.length >= 8) return fail('user_limit_or_invalid_name');
         state.users.push({ user: body.user, admin: false, enabled: true, display: '' });
         state.provisioned = true;
-        return json({ ok: true });
+        return json({ ok: true, admin: false });
       }
 
       if (path === '/api/users' && request.method === 'POST') {
+        if (!state.admin) return fail('admin_required');
         const body = await request.json();
         if (state.users.some((u) => u.user === body.user)) return fail('user_exists');
-        state.users.push({ user: body.user, admin: true, enabled: true, display: '' });
-        state.provisioned = true;
-        return json({ ok: true });
+        state.users.push({ user: body.user, admin: false, enabled: true, display: '' });
+        return json({ ok: true, admin: false });
       }
 
       if (path === '/api/users' && request.method === 'GET') {
@@ -298,6 +365,8 @@ export async function startMock(overrides = {}) {
           || path === '/api/users/remove' || path === '/api/users/password') {
         const body = await request.json();
         const user = state.users.find((u) => u.user === body.user);
+        if (user && user.builtin && !path.endsWith('/password')) return fail('builtin_admin');
+        if (user && path.endsWith('/password')) user.password_changed = true;
         if (user && path.endsWith('/role')) user.admin = body.admin;
         if (user && path.endsWith('/enable')) user.enabled = body.enabled;
         if (user && path.endsWith('/display')) user.display = body.display_name;
@@ -333,10 +402,15 @@ export async function startMock(overrides = {}) {
       if (path === '/api/send' && request.method === 'POST') {
         if (state.send_error) return fail(state.send_error);
         const body = await request.json();
+        const dest = String(body.destination || '*');
+        const at = dest.lastIndexOf('@');
+        const node = at > 0 ? dest.slice(at + 1) : dest;
+        const to = at > 0 ? dest.slice(0, at) : '';
         const record = addMessage({
           text: body.text,
           outgoing: true,
-          destination: body.destination || '*',
+          destination: node,
+          to,
         });
         return json({ accepted: true, message_id: record.id, local_handle: record.handle, status: 'Sending' });
       }

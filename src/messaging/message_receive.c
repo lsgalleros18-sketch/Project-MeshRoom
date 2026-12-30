@@ -72,12 +72,17 @@ static void deliver_to_web(uint16_t origin, uint16_t destination, const char *to
 {
     char source[6], destination_id[6];
     char name[MESH_V3_MAX_NAME_BYTES + 1], text[MESH_V3_MAX_TEXT_BYTES + 1];
+    char from[MESH_AUTH_NAME] = "";
     node_string(origin, source);
     if (destination) node_string(destination, destination_id);
     else snprintf(destination_id, sizeof(destination_id), "%s", MESH_BROADCAST_ID);
     memcpy(name, message->name, message->name_length); name[message->name_length] = 0;
     memcpy(text, message->text, message->text_length); text[message->text_length] = 0;
-    mesh_web_incoming(source, destination_id, to, name, text, message_id);
+    if (message->from && message->from_length && message->from_length < sizeof from) {
+        memcpy(from, message->from, message->from_length);
+        from[message->from_length] = 0;
+    }
+    mesh_web_incoming(source, destination_id, to, from, name, text, message_id);
 }
 
 static void _deliver_to_group(const char *to, uint16_t origin, mesh_data_view_t *message,
@@ -156,6 +161,13 @@ static void handle_data_frame(const mesh_v3_frame_t *frame, int rssi_dbm)
         opened = dm_open_sealed(frame->origin_node, frame->payload, frame->payload_length,
                                 &message, plaintext, sizeof plaintext, NULL, 0);
         readable = opened == DM_OPENED;
+    }
+    /* A private message must arrive sealed; a clear unicast payload is dropped,
+     * never shown or stored as plaintext. */
+    if (readable && frame->destination_node != 0 && opened != DM_OPENED) {
+        printf("[RX] Unsealed private message from node %u dropped\n", (unsigned)frame->origin_node);
+        readable = false;
+        opened = DM_NOT_SEALED;
     }
     if (readable) {
         snprintf(s_last_rx_msg, sizeof(s_last_rx_msg), "%u: %.*s",
