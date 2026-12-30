@@ -1057,12 +1057,15 @@ static esp_err_t time_set_handler(httpd_req_t *r)
     unsigned long long epoch = strtoull(p, &end, 10);
     if (end == p || epoch < 1577836800ULL || epoch > 4102444800ULL)
         return send_json(r, 400, "{\"error\":\"invalid_time\"}");
-    /* The RTC is the better clock when it is present; the phone fills in otherwise. */
-    if (!s_time_from_rtc) {
-        s_time_epoch = (uint32_t)epoch;
-        s_time_base_us = (uint64_t)esp_timer_get_time();
-        s_time_synced = true;
-    }
+    /* With an RTC present the write must succeed before the software clock moves;
+     * without one the phone-provided clock is all there is. */
+    bool rtc_present = mesh_rtc_present();
+    if (rtc_present && !mesh_rtc_write((uint32_t)epoch))
+        return send_status_json(r, 500, "Internal Server Error", "{\"error\":\"rtc_write_failed\"}");
+    s_time_epoch = (uint32_t)epoch;
+    s_time_base_us = (uint64_t)esp_timer_get_time();
+    s_time_synced = true;
+    if (rtc_present) s_time_from_rtc = true;
     return time_handler(r);
 }
 static esp_err_t routes_handler(httpd_req_t *r)

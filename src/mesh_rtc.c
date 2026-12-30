@@ -14,9 +14,8 @@ static i2c_master_dev_handle_t s_device;
 static bool s_probed;
 static bool s_present;
 
-bool mesh_rtc_read(uint32_t *epoch)
+static bool rtc_ready(void)
 {
-    if (!epoch) return false;
     if (!s_probed) {
         s_probed = true;
         i2c_master_bus_config_t bus = {
@@ -40,7 +39,29 @@ bool mesh_rtc_read(uint32_t *epoch)
         s_present = i2c_master_probe(s_bus, MESH_RTC_ADDRESS, MESH_RTC_TIMEOUT_MS) == ESP_OK;
         if (!s_present) ESP_LOGI(TAG, "no DS3231 at 0x%02X; time stays phone-provided", MESH_RTC_ADDRESS);
     }
-    if (!s_present) return false;
+    return s_present;
+}
+
+bool mesh_rtc_present(void)
+{
+    return rtc_ready();
+}
+
+bool mesh_rtc_write(uint32_t epoch)
+{
+    if (!rtc_ready() || !s_device) return false;
+    uint8_t regs[7];
+    if (!mesh_rtc_regs_from_epoch(epoch, regs)) return false;
+    uint8_t buffer[8];
+    buffer[0] = 0;
+    for (unsigned i = 0; i < 7; ++i) buffer[i + 1] = regs[i];
+    return i2c_master_transmit(s_device, buffer, sizeof buffer, MESH_RTC_TIMEOUT_MS) == ESP_OK;
+}
+
+bool mesh_rtc_read(uint32_t *epoch)
+{
+    if (!epoch) return false;
+    if (!rtc_ready()) return false;
     uint8_t reg = 0, regs[7];
     if (i2c_master_transmit(s_device, &reg, 1, MESH_RTC_TIMEOUT_MS) != ESP_OK) return false;
     if (i2c_master_receive(s_device, regs, sizeof regs, MESH_RTC_TIMEOUT_MS) != ESP_OK) return false;

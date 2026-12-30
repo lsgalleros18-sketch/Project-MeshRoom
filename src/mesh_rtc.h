@@ -26,6 +26,11 @@ static inline unsigned mesh_rtc_month_days(unsigned year, unsigned month)
     return month == 2 && mesh_rtc_leap(year) ? 29 : days[month - 1];
 }
 
+static inline unsigned mesh_rtc_to_bcd(unsigned value)
+{
+    return ((value / 10u) << 4) | (value % 10u);
+}
+
 static inline bool mesh_rtc_epoch_from_regs(const uint8_t regs[7], uint32_t *epoch)
 {
     if (!regs || !epoch) return false;
@@ -47,6 +52,41 @@ static inline bool mesh_rtc_epoch_from_regs(const uint8_t regs[7], uint32_t *epo
     return true;
 }
 
+/* Converts a UTC epoch (2000-01-01 to 2099-12-31) to DS3231 regs 0..6 in
+ * 24-hour BCD, with the century bit clear and a weekday in 1..7. */
+static inline bool mesh_rtc_regs_from_epoch(uint32_t epoch, uint8_t regs[7])
+{
+    if (!regs || epoch < 946684800u || epoch >= 4102444800u) return false;
+    uint32_t days = epoch / 86400u;
+    unsigned secday = epoch % 86400u;
+    unsigned hour = secday / 3600u;
+    unsigned minute = (secday % 3600u) / 60u;
+    unsigned second = secday % 60u;
+    unsigned year = 1970;
+    for (;;) {
+        unsigned ydays = mesh_rtc_leap(year) ? 366u : 365u;
+        if (days < ydays) break;
+        days -= ydays;
+        ++year;
+    }
+    unsigned month = 1;
+    while (month < 12) {
+        unsigned mdays = mesh_rtc_month_days(year, month);
+        if (days < mdays) break;
+        days -= mdays;
+        ++month;
+    }
+    unsigned day = days + 1u;
+    regs[0] = (uint8_t)mesh_rtc_to_bcd(second);
+    regs[1] = (uint8_t)mesh_rtc_to_bcd(minute);
+    regs[2] = (uint8_t)mesh_rtc_to_bcd(hour);     /* bit 6 clear: 24-hour mode */
+    regs[3] = (uint8_t)(((epoch / 86400u) + 4u) % 7u + 1u);
+    regs[4] = (uint8_t)mesh_rtc_to_bcd(day);
+    regs[5] = (uint8_t)mesh_rtc_to_bcd(month);    /* bit 7 clear: century bit */
+    regs[6] = (uint8_t)mesh_rtc_to_bcd(year % 100u);
+    return true;
+}
+
 /* Wall-clock epoch: a saved reading advanced by elapsed uptime. */
 static inline uint32_t mesh_rtc_advance(uint32_t epoch, uint64_t base_us, uint64_t now_us)
 {
@@ -55,5 +95,9 @@ static inline uint32_t mesh_rtc_advance(uint32_t epoch, uint64_t base_us, uint64
 
 /* Reads the clock once; false when the part is absent or the date is invalid. */
 bool mesh_rtc_read(uint32_t *epoch);
+/* True when a DS3231 answers on the I2C bus. */
+bool mesh_rtc_present(void);
+/* Writes regs 0..6 in one burst; false when the part is absent or the write fails. */
+bool mesh_rtc_write(uint32_t epoch);
 
 #endif
