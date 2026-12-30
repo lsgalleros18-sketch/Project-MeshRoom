@@ -35,7 +35,7 @@ bool receive_init(void)
                                            MALLOC_CAP_8BIT);
     }
     if (!s_dedup_entries) return false;
-    mesh_node_init(&s_node, s_self_node, &s_key, s_dedup_entries, dedup_capacity);
+    mesh_node_init(&s_node, s_self_node, s_nonce_prefix, &s_key, s_dedup_entries, dedup_capacity);
     /* Restore the persisted replay window so a reboot does not forget the last
      * 64 counters per transmitter; reserved counter blocks already prevent
      * nonce reuse, so this is hardening. */
@@ -268,6 +268,11 @@ void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_dbm)
             if ((malformed_count++ & 63U) == 0) printf("[RX] Malformed frame ignored (%u observed)\n", (unsigned)malformed_count);
             return;
         case MESH_NODE_IGNORED: return;
+        case MESH_NODE_ID_CLASH:
+            if ((s_identity_clashes++ & 7U) == 0)
+                printf("[SECURITY] Node %u identity reused by another transmitter (%u observed); check node ids\n",
+                       (unsigned)s_self_node, (unsigned)s_identity_clashes);
+            return;
         case MESH_NODE_UNAUTHENTICATED:
             if ((unauthenticated_count++ & 63U) == 0) printf("[RX] Frame failed authentication (%u observed)\n", (unsigned)unauthenticated_count);
             return;
@@ -285,16 +290,6 @@ void handle_received_frame(const uint8_t *bytes, size_t length, int rssi_dbm)
     /* Heard again, so another node carried it: drop our queued relay of the
      * same frame instead of sending the flood a second time. */
     relay_cancel(frame.origin_node, (uint32_t)frame.origin_seq);
-
-    /* Another device answering to our node id shares our prefix and counter
-     * space, so its frames are indistinguishable from ours. Drop them: they
-     * are not traffic, and relaying them would amplify the forgery. */
-    if (mesh_nonce_conflict(&frame, s_self_node, s_nonce_prefix)) {
-        if ((s_identity_clashes++ & 7U) == 0)
-            printf("[SECURITY] Node %u identity reused by another transmitter (%u observed); check node ids\n",
-                   (unsigned)s_self_node, (unsigned)s_identity_clashes);
-        return;
-    }
 
     if (result.deliver) {
         switch (frame.type) {

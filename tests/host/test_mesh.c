@@ -31,6 +31,7 @@ typedef struct {
     unsigned duplicate_seen;
     unsigned unauthenticated;
     unsigned replay;
+    unsigned id_clash;
     bool last_broadcast;
     char last_text[MESH_V3_MAX_TEXT_BYTES + 1];
     uint16_t last_ack_origin;
@@ -51,7 +52,8 @@ static void nodes_reset_n(unsigned count)
         node->nonce_prefix = 0x1000u + node->self;
         node->next_seq = 1;
         node->next_nonce = 1;
-        mesh_node_init(&node->node, node->self, &s_key, node->entries, DEDUP_ENTRIES);
+        mesh_node_init(&node->node, node->self, node->nonce_prefix, &s_key,
+                       node->entries, DEDUP_ENTRIES);
     }
 }
 
@@ -126,6 +128,7 @@ static void pump(unsigned rounds)
                                                               round * 5u, &frame);
                 if (result.status == MESH_NODE_UNAUTHENTICATED) { ++node->unauthenticated; continue; }
                 if (result.status == MESH_NODE_REPLAY) { ++node->replay; continue; }
+                if (result.status == MESH_NODE_ID_CLASH) { ++node->id_clash; continue; }
                 if (result.status != MESH_NODE_ACCEPTED && result.status != MESH_NODE_DUPLICATE) continue;
                 if (result.status == MESH_NODE_DUPLICATE) ++node->duplicate_seen;
                 if (result.deliver) {
@@ -438,6 +441,53 @@ static void test_reset_prefix_replay(void)
     assert(s_sim[1].delivered == 2 && s_sim[1].replay == 1);
 }
 
+/* Duplicate node ID detection: an authenticated frame naming this node as
+ * transmitter under another prefix is a clash, not traffic. A relayed echo of
+ * our own frame and a forged clash frame stay ignored or unauthenticated. */
+static void test_duplicate_node_id(void)
+{
+    nodes_reset_n(2);
+    mock_bus_link_all(false);
+    mock_bus_set_link(1, 0, true);
+    mock_bus_set_link(0, 1, true);
+
+    /* Node 2 transmits a frame that claims node 1's tx id under another prefix. */
+    mesh_v3_frame_t clash = { .type = MESH_TYPE_DATA, .flags = MESH_V3_FLAG_BROADCAST,
+        .origin_node = 1, .origin_seq = 50, .origin_hop_limit = 4, .remaining_hops = 4,
+        .tx_node = 1, .nonce_prefix = 0x99990001u, .nonce_counter = 1 };
+    uint8_t encoded[MESH_V3_MAX_PAYLOAD]; size_t encoded_length = 0;
+    assert(mesh_v3_payload_encode("Tester", "spoof", encoded, sizeof encoded, &encoded_length));
+    clash.payload_length = (uint8_t)encoded_length;
+    memcpy(clash.payload, encoded, encoded_length);
+    uint8_t bytes[MESH_V3_MAX_FRAME]; size_t length = 0;
+    assert(mesh_node_seal(&s_key, &clash, bytes, sizeof bytes, &length));
+    mock_bus_select(1);
+    (void)mock_bus_radio()->send(bytes, length);
+    pump(20);
+    assert(s_sim[0].id_clash == 1 && s_sim[0].delivered == 0);
+
+    /* Tampered copy: authentication still runs first, so it is not a clash. */
+    uint8_t tampered[MESH_V3_MAX_FRAME];
+    memcpy(tampered, bytes, length);
+    tampered[MESH_V3_OFF_PAYLOAD] ^= 0x01;
+    mock_bus_select(1);
+    (void)mock_bus_radio()->send(tampered, length);
+    pump(20);
+    assert(s_sim[0].id_clash == 1 && s_sim[0].unauthenticated == 1);
+
+    /* A normal relayed echo (origin self, tx another node) is still ignored. */
+    mesh_v3_frame_t echo = { .type = MESH_TYPE_DATA, .flags = MESH_V3_FLAG_BROADCAST,
+        .origin_node = 1, .origin_seq = 51, .origin_hop_limit = 4, .remaining_hops = 3,
+        .tx_node = 2, .nonce_prefix = 0x1002u, .nonce_counter = 2 };
+    echo.payload_length = (uint8_t)encoded_length;
+    memcpy(echo.payload, encoded, encoded_length);
+    assert(mesh_node_seal(&s_key, &echo, bytes, sizeof bytes, &length));
+    mock_bus_select(1);
+    (void)mock_bus_radio()->send(bytes, length);
+    pump(20);
+    assert(s_sim[0].id_clash == 1 && s_sim[0].delivered == 0);
+}
+
 /* A group frame is delivered once on this node, not once per account: the
  * per-account fan-out called back into itself until the stack ran out. */
 static void test_group_delivers_once(void)
@@ -464,6 +514,7 @@ int main(void)
     test_group_delivers_once();
     test_group_frame_delivers_once();
     test_reset_prefix_replay();
+    test_duplicate_node_id();
     test_flood_chain();
     test_direct_and_ack();
     test_hop_limit_one();

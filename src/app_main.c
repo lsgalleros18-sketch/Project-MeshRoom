@@ -38,8 +38,6 @@
  * - DIO0 is wired but this test polls IRQ registers over SPI.
  * ============================================================ */
 
-static const char *TAG = "app_main";
-
 void app_main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -116,29 +114,6 @@ void app_main(void)
     mesh_web_set_accounts_source(accounts_for_web);
     mesh_web_set_airtime_source(web_airtime_wait);
     mesh_radio_use(mesh_radio_sx1278());
-
-    // Validate node ID uniqueness after boot:
-    // Neighbors may have been heard by radio task; check once here.
-    {
-        uint16_t my_id = node_number(s_node_id);
-        xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
-        int16_t conflict_rssi = 0;
-        uint32_t conflict_age_s = 0;
-        for (size_t i = 0; i < MESH_NEIGHBOUR_LIMIT; i++) {
-            if (s_neighbours.entries[i].used && s_neighbours.entries[i].node != 0) {
-                if (s_neighbours.entries[i].node == my_id) {
-                    conflict_rssi = s_neighbours.entries[i].rssi_dbm;
-                    uint32_t now_ms = esp_timer_get_time() / 1000;
-                    uint32_t heard_age_s = now_ms - s_neighbours.entries[i].last_heard_ms / 1000;
-                    conflict_age_s = heard_age_s > 0 ? heard_age_s : 1;
-                    ESP_LOGW(TAG, "Node ID %s conflicts with neighbor node %u (RSSI %ddBm, heard %.1fs ago); keeping original ID",
-                             s_node_id, s_neighbours.entries[i].node, conflict_rssi, conflict_age_s);
-                    break;
-                }
-            }
-        }
-        xSemaphoreGive(s_neighbour_mutex);
-    }
 
     /* Keep the serial console available without a radio so storage and
      * identity commands can still be used on a bare board. */

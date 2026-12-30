@@ -2,11 +2,13 @@
 
 #include <string.h>
 
-void mesh_node_init(mesh_node_t *node, uint16_t self, const mesh_crypto_key_t *key,
-                    mesh_dedup_entry_t *entries, size_t capacity)
+void mesh_node_init(mesh_node_t *node, uint16_t self, uint32_t nonce_prefix,
+                    const mesh_crypto_key_t *key, mesh_dedup_entry_t *entries,
+                    size_t capacity)
 {
     if (node == NULL) return;
     node->self = self;
+    node->nonce_prefix = nonce_prefix;
     node->key = key;
     mesh_neighbour_init(&node->neighbour_table);
     mesh_dedup_init(&node->dedup, entries, capacity);
@@ -31,9 +33,9 @@ mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,
     mesh_node_result_t result = {MESH_NODE_MALFORMED, false, false, false, 0};
     if (node == NULL || node->key == NULL || frame == NULL || parsed == NULL) return result;
     if (mesh_v3_frame_parse_wire(frame, length, parsed) != MESH_V3_OK) return result;
-    /* A node hears its own transmission; never re-process it. A relayed copy
-     * carries the original origin, so ignore that echo as well. */
-    if (parsed->tx_node == node->self || parsed->origin_node == node->self)
+    /* A relayed copy of our own frame keeps the original origin but carries
+     * the relay's transmitter id; ignore that echo. */
+    if (parsed->origin_node == node->self && parsed->tx_node != node->self)
     {
         result.status = MESH_NODE_IGNORED;
         return result;
@@ -44,6 +46,15 @@ mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,
     if (!mesh_crypto_frame_open(node->key, frame, parsed->payload_length))
     {
         result.status = MESH_NODE_UNAUTHENTICATED;
+        return result;
+    }
+    /* A radio does not hear its own transmission. An authenticated frame that
+     * names us as the transmitter under another prefix is another device (or
+     * an old recording); report it and drop it before delivery or relay. */
+    if (parsed->tx_node == node->self)
+    {
+        result.status = parsed->nonce_prefix == node->nonce_prefix
+            ? MESH_NODE_IGNORED : MESH_NODE_ID_CLASH;
         return result;
     }
     memcpy(parsed->payload, &frame[MESH_V3_OFF_PAYLOAD], parsed->payload_length);

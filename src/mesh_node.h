@@ -16,6 +16,7 @@
  * parse, authenticate, replay window, duplicate cache, relay decision. */
 typedef struct {
     uint16_t self;
+    uint32_t nonce_prefix;
     const mesh_crypto_key_t *key;
     mesh_dedup_cache_t dedup;
     mesh_replay_table_t replay;
@@ -24,9 +25,10 @@ typedef struct {
 
 typedef enum {
     MESH_NODE_MALFORMED,
-    MESH_NODE_IGNORED,      /* our own transmission coming back */
+    MESH_NODE_IGNORED,      /* relayed echo of our own frame */
     MESH_NODE_UNAUTHENTICATED,
     MESH_NODE_REPLAY,
+    MESH_NODE_ID_CLASH,     /* authenticated frame with our id and another prefix */
     MESH_NODE_ACCEPTED,     /* first time seen */
     MESH_NODE_DUPLICATE
 } mesh_node_status_t;
@@ -39,8 +41,9 @@ typedef struct {
     uint32_t delay_ms;
 } mesh_node_result_t;
 
-void mesh_node_init(mesh_node_t *node, uint16_t self, const mesh_crypto_key_t *key,
-                    mesh_dedup_entry_t *entries, size_t capacity);
+void mesh_node_init(mesh_node_t *node, uint16_t self, uint32_t nonce_prefix,
+                    const mesh_crypto_key_t *key, mesh_dedup_entry_t *entries,
+                    size_t capacity);
 
 /* frame is opened in place; parsed carries the header and plaintext payload. */
 mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,

@@ -499,7 +499,12 @@ Tag format `[release | phase]`.
   repeated old (key, nonce) pairs after a reset. The replay window is keyed by
   (tx_node, nonce_prefix), so a reset node's low counters are accepted while
   pre-reset frames stay rejected. Host tests cover counter failure modes, prefix
-  reset and replay through the node pipeline.
+  reset and replay through the node pipeline. An authenticated frame with
+  `tx_node == self` and another prefix is reported as a distinct result
+  (`MESH_NODE_ID_CLASH`), logged rate-limited as `[SECURITY]`, and dropped
+  before delivery or relay; relayed echoes (`origin_node == self`,
+  `tx_node != self`) stay ignored. The dead `mesh_nonce_conflict()` and boot
+  neighbour check are removed.
 - [x] [V1|P3] `I,B,H` Persistent counters with 256-value reservation: `take_counter` commits the
   block to NVS before handing out a value; NVS errors fail closed and a block is
   never rewound below a value already issued this boot; block arithmetic host-tested.

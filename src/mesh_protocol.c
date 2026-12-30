@@ -597,12 +597,3 @@ bool mesh_name_reserved(const char *name, size_t length)
     return false;
 }
 
-/* Another transmitter using this node's identity and nonce prefix. Two nodes
- * that share a prefix also share counter space, so their frames are
- * indistinguishable: that is a forgery, not traffic. A relay re-seals with its
- * own prefix, so a relayed copy of our own frame is not a conflict. */
-bool mesh_nonce_conflict(const mesh_v3_frame_t *frame, uint16_t self_node, uint32_t self_prefix)
-{
-    return frame != NULL && frame->origin_node == self_node &&
-           frame->nonce_prefix == self_prefix && frame->tx_node != self_node;
-}

@@ -281,17 +281,6 @@ int main(void) {
     assert(!mesh_recipient_split("10000", rnode, ruser));
     assert(!mesh_recipient_split(NULL, rnode, ruser));
 
-    /* A frame carrying our identity under our prefix from another radio is a
-     * collision; a relayed copy of our own frame is not (relay re-seals). */
-    mesh_v3_frame_t idf = { .type = MESH_TYPE_DATA, .origin_node = 1234, .tx_node = 1234,
-                            .nonce_prefix = 0x4D5204D2u };
-    assert(!mesh_nonce_conflict(&idf, 1234, 0x4D5204D2u));   /* our own send */
-    idf.tx_node = 5678; idf.nonce_prefix = 0x4D52162Eu;
-    assert(!mesh_nonce_conflict(&idf, 1234, 0x4D5204D2u));   /* our frame, relayed */
-    idf.nonce_prefix = 0x4D5204D2u;
-    assert(mesh_nonce_conflict(&idf, 1234, 0x4D5204D2u));    /* id reused */
-    assert(!mesh_nonce_conflict(&idf, 4321, 0x4D5210E1u));   /* not our identity */
-    assert(!mesh_nonce_conflict(NULL, 1234, 0x4D5204D2u));
 
     /* Reserved nicknames are rejected whatever the case. */
     assert(mesh_name_reserved("admin", 5) && mesh_name_reserved("ADMIN", 5) && mesh_name_reserved("AdMiN", 5));
