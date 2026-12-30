@@ -593,7 +593,8 @@ const $ = s => document.querySelector(s);
         if (e.message === 'login_queue_full') { scheduleWait(0); return; }
         closeWait(); $('#login-pass').value = '';
         $('#login-note').textContent = e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.'
-          : (e.message === 'invalid_credentials' || e.message === 'unknown_user') ? 'Sign-in was refused. Check the account and password.'
+          : e.message === 'rate_limited' ? 'Too many attempts. Wait a minute and try again.'
+          : e.message === 'invalid_credentials' ? 'Sign-in was refused. Check the account and password.'
           : 'Stopped waiting: ' + (e.message || 'the node is unreachable') + '.';
       }
     }
@@ -610,7 +611,8 @@ const $ = s => document.querySelector(s);
       } catch (e) {
         if (e.message === 'login_queue_full') { startWaiting(user, password, 0); return; }
         $('#login-note').textContent = e.message === 'locked' ? 'Locked after 5 failures. Try again in 5 minutes.'
-          : e.message === 'invalid_credentials' || e.message === 'unknown_user' ? 'Wrong user or password.'
+          : e.message === 'rate_limited' ? 'Too many attempts. Wait a minute and try again.'
+          : e.message === 'invalid_credentials' ? 'Wrong user or password.'
           : 'Sign-in failed: ' + (e.message || 'unknown error');
       } finally { authBusy = false; btn.disabled = false; }
     }

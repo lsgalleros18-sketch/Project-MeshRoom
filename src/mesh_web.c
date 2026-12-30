@@ -82,6 +82,7 @@ static mesh_rl_t s_ratelimit;
 /* Renames get their own buckets so chat cannot spend a rename allowance and a
  * rename flood cannot silence the chat. */
 static mesh_rl_t s_name_ratelimit;
+static mesh_rl_t s_login_challenge_ratelimit,s_login_ratelimit;
 static uint32_t peer_station(httpd_req_t *r);
 static bool auth_require(httpd_req_t *r,char user[MESH_AUTH_NAME],bool *admin);
 static bool auth_admin(httpd_req_t *r,char user[MESH_AUTH_NAME]);
@@ -410,6 +411,28 @@ const uint8_t *mesh_web_account_salt(const char *name)
 }
 
 static uint32_t auth_now_ms(void){return (uint32_t)(esp_timer_get_time()/1000);}
+/* Unknown names get a normal-looking challenge with a salt derived from a
+ * per-boot secret, so the salt is stable for the name during a boot and does
+ * not reveal which accounts exist. */
+static void unknown_user_salt(const char *name,uint8_t out[MESH_AUTH_SALT])
+{
+    static uint8_t seed[MESH_AUTH_SALT];static bool ready;
+    if(!ready){esp_fill_random(seed,sizeof seed);ready=true;}
+    uint8_t buffer[MESH_AUTH_SALT+MESH_AUTH_NAME],hash[32];
+    size_t n=0;while(n<MESH_AUTH_NAME-1&&name[n])++n;
+    memcpy(buffer,seed,MESH_AUTH_SALT);memcpy(buffer+MESH_AUTH_SALT,name,n);
+    mesh_auth_sha256(buffer,MESH_AUTH_SALT+n,hash);
+    memcpy(out,hash,MESH_AUTH_SALT);
+}
+static esp_err_t login_rate_limit(httpd_req_t *r,mesh_rl_t *limit)
+{
+    uint32_t retry_ms=0;
+    if(mesh_rl_allow(limit,peer_station(r),(uint32_t)(esp_timer_get_time()/1000),&retry_ms))return ESP_OK;
+    unsigned wait=(retry_ms+999u)/1000u;if(!wait)wait=1;
+    char value[16],json[96];snprintf(value,sizeof(value),"%u",wait);
+    snprintf(json,sizeof(json),"{\"error\":\"rate_limited\",\"retry_after_s\":%u}",wait);
+    httpd_resp_set_hdr(r,"Retry-After",value);return send_status_json(r,429,"Too Many Requests",json);
+}
 static void auth_hex_encode(const uint8_t *in,size_t bytes,char *out)
 {
     static const char digits[]="0123456789abcdef";
@@ -577,34 +600,42 @@ static esp_err_t auth_state_handler(httpd_req_t *r)
 }
 static esp_err_t login_challenge_handler(httpd_req_t *r)
 {
+    esp_err_t limited=login_rate_limit(r,&s_login_challenge_ratelimit);if(limited!=ESP_OK)return limited;
     char query[64],name[MESH_AUTH_NAME]="admin";
     if(httpd_req_get_url_query_str(r,query,sizeof query)==ESP_OK){char value[MESH_AUTH_NAME];if(httpd_query_key_value(query,"user",value,sizeof value)==ESP_OK)snprintf(name,sizeof name,"%s",value);}
     uint8_t random[MESH_AUTH_CHALLENGE];esp_fill_random(random,sizeof random);
     char salt_hex[MESH_AUTH_SALT*2+1],challenge_hex[MESH_AUTH_CHALLENGE*2+1];
-    uint32_t retry=0;bool provisioned,locked=false,known=false;
+    uint32_t retry=0;bool provisioned,locked=false;uint32_t station=peer_station(r);
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
     provisioned=mesh_auth_provisioned(&s_auth);
-    const mesh_auth_user_t *u=provisioned?mesh_auth_user(&s_auth,name):NULL;known=u!=NULL;
-    uint32_t now=auth_now_ms();
-    if(u&&u->lock_until&&(int32_t)(now-u->lock_until)<0){locked=true;retry=(u->lock_until-now+999u)/1000u;}
-    if(u&&!locked){mesh_auth_new_challenge(&s_auth,name,random,now);auth_hex_encode(u->salt,MESH_AUTH_SALT,salt_hex);auth_hex_encode(random,MESH_AUTH_CHALLENGE,challenge_hex);}
+    const mesh_auth_user_t *u=provisioned?mesh_auth_user(&s_auth,name):NULL;
+    uint32_t now=auth_now_ms(),locked_ms=0;
+    if(provisioned&&mesh_auth_login_locked(&s_auth,name,station,now,&locked_ms)){locked=true;retry=(locked_ms+999u)/1000u;}
+    if(provisioned&&!locked){
+        uint8_t salt[MESH_AUTH_SALT];
+        if(u){mesh_auth_new_challenge(&s_auth,name,random,now);memcpy(salt,u->salt,MESH_AUTH_SALT);}
+        else unknown_user_salt(name,salt);
+        auth_hex_encode(salt,MESH_AUTH_SALT,salt_hex);auth_hex_encode(random,MESH_AUTH_CHALLENGE,challenge_hex);
+    }
     xSemaphoreGive(s_storage_lock);
     if(!provisioned)return send_status_json(r,409,"Conflict","{\"error\":\"not_provisioned\"}");
-    if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
     if(locked){char value[16],json[80];snprintf(value,sizeof value,"%u",(unsigned)retry);httpd_resp_set_hdr(r,"Retry-After",value);snprintf(json,sizeof json,"{\"error\":\"locked\",\"retry_after_s\":%u}",(unsigned)retry);return send_status_json(r,423,"Locked",json);}
-    char json[192];
-    snprintf(json,sizeof json,"{\"user\":\"%s\",\"salt\":\"%s\",\"iterations\":%u,\"challenge\":\"%s\"}",name,salt_hex,(unsigned)MESH_AUTH_ITERATIONS,challenge_hex);
+    char json[192];size_t used=0;
+    if(!appendf(json,sizeof json,&used,"{\"user\":")||!json_append_string(json,sizeof json,&used,name)||
+       !appendf(json,sizeof json,&used,",\"salt\":\"%s\",\"iterations\":%u,\"challenge\":\"%s\"}",salt_hex,(unsigned)MESH_AUTH_ITERATIONS,challenge_hex))
+        return send_status_json(r,500,"Internal Server Error","{\"error\":\"internal_error\"}");
     return send_json(r,200,json);
 }
 static esp_err_t login_handler(httpd_req_t *r)
 {
+    esp_err_t limited=login_rate_limit(r,&s_login_ratelimit);if(limited!=ESP_OK)return limited;
     char body[MAX_BODY+1],name[MESH_AUTH_NAME],proof_hex[65];int got=receive_body(r,body);
     if(got<0||!json_field(body,(size_t)got,"user",name,sizeof name)||!json_field(body,(size_t)got,"proof",proof_hex,sizeof proof_hex))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     uint8_t proof[32],token[16];if(!auth_hex_decode(proof_hex,proof,sizeof proof))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     esp_fill_random(token,sizeof token);
     unsigned position=0;mesh_auth_result_t res;
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
-    res=mesh_auth_login(&s_auth,name,proof,token,auth_now_ms(),&position);
+    res=mesh_auth_login_station(&s_auth,name,proof,token,peer_station(r),auth_now_ms(),&position);
     xSemaphoreGive(s_storage_lock);
     if(res==MESH_AUTH_OK){
         char token_hex[MESH_AUTH_TOKEN_CHARS+1];auth_hex_encode(token,sizeof token,token_hex);

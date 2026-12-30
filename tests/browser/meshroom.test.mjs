@@ -300,6 +300,23 @@ test('refused login explains what to do next', async () => {
   await waitText('#login-note', 'Wrong user or password.');
 });
 
+test('unknown username gets a normal challenge and the same refusal', async () => {
+  server.stop();
+  server = await startMock({ signed_in: false, user: '', admin: false, sessions: 0 });
+  await page.goto(server.url);
+  await page.waitForSelector('#login-screen', { state: 'visible' });
+  await page.fill('#login-user', 'ghost');
+  await page.fill('#login-pass', 'whatever');
+  const [challenge] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/api/login/challenge')),
+    page.click('#login-form button[type="submit"]'),
+  ]);
+  expect(challenge.status()).toBe(200);
+  expect((await challenge.json()).salt).toMatch(/^[0-9a-f]{32}$/);
+  await waitText('#login-note', 'Wrong user or password.');
+  expect(server.state.signed_in).toBe(false);
+});
+
 test('logout clears local room data, read markers and the chat view', async () => {
   await page.evaluate(() => {
     localStorage.setItem('meshroom-local-room', JSON.stringify([{ seq: 1, local: true, outgoing: true, text: 'secret local note', time_ms: Date.now() }]));

@@ -75,8 +75,9 @@ static void add(mesh_auth_t *auth, const char *name, uint8_t seed, bool admin)
     assert(mesh_auth_add_user(auth, name, admin, salt, verifier));
 }
 
-static mesh_auth_result_t login(mesh_auth_t *auth, const char *name, uint8_t seed, uint8_t password_index,
-                                uint32_t now, uint8_t token_seed, unsigned *pos)
+static mesh_auth_result_t login_station(mesh_auth_t *auth, const char *name, uint8_t seed,
+                                        uint8_t password_index, uint32_t station, uint32_t now,
+                                        uint8_t token_seed, unsigned *pos)
 {
     uint8_t salt[16], verifier[32], random[16], proof[32], token[16];
     memset(salt, seed, sizeof salt);
@@ -85,7 +86,13 @@ static mesh_auth_result_t login(mesh_auth_t *auth, const char *name, uint8_t see
     mesh_auth_kdf(salt, s_pw[password_index], verifier);
     mesh_auth_new_challenge(auth, name, random, now);
     mesh_auth_proof(verifier, random, proof);
-    return mesh_auth_login(auth, name, proof, token, now, pos);
+    return mesh_auth_login_station(auth, name, proof, token, station, now, pos);
+}
+
+static mesh_auth_result_t login(mesh_auth_t *auth, const char *name, uint8_t seed, uint8_t password_index,
+                                uint32_t now, uint8_t token_seed, unsigned *pos)
+{
+    return login_station(auth, name, seed, password_index, 0, now, token_seed, pos);
 }
 
 int main(void)
@@ -139,6 +146,27 @@ int main(void)
     uint32_t t = 2006 + MESH_AUTH_LOCK_MS;
     assert(login(&auth, "admin", 1, 1, t, 2, &pos) == MESH_AUTH_OK);
     assert(mesh_auth_sessions_in_use(&auth) == 1);
+
+    /* Failures are counted per station and account: station 1 locking admin
+     * does not lock station 2 out, and an unknown name behaves like a wrong
+     * password (same errors, same lockout for that station). */
+    mesh_auth_t stations;
+    mesh_auth_init(&stations, 7);
+    add(&stations, "admin", 1, true);
+    for (uint32_t i = 0; i < 4; ++i)
+        assert(login_station(&stations, "admin", 1, 0, 1, 2000 + i, 1, &pos) == MESH_AUTH_BAD);
+    assert(login_station(&stations, "admin", 1, 0, 1, 2005, 1, &pos) == MESH_AUTH_LOCKED);
+    uint32_t retry = 0;
+    assert(mesh_auth_login_locked(&stations, "admin", 1, 2006, &retry));
+    assert(retry == MESH_AUTH_LOCK_MS - 1);
+    assert(!mesh_auth_login_locked(&stations, "admin", 2, 2006, NULL));
+    assert(login_station(&stations, "admin", 1, 1, 1, 2006, 2, &pos) == MESH_AUTH_LOCKED);
+    assert(login_station(&stations, "admin", 1, 1, 2, 2006, 2, &pos) == MESH_AUTH_OK);
+    assert(login_station(&stations, "ghost", 1, 0, 1, 3000, 3, &pos) == MESH_AUTH_BAD);
+    for (uint32_t i = 1; i < 4; ++i)
+        assert(login_station(&stations, "ghost", 1, 0, 1, 3000 + i, 3, &pos) == MESH_AUTH_BAD);
+    assert(login_station(&stations, "ghost", 1, 0, 1, 3004, 3, &pos) == MESH_AUTH_LOCKED);
+    assert(login_station(&stations, "ghost", 1, 0, 2, 3005, 3, &pos) == MESH_AUTH_BAD);
 
     /* A proof is good once: the challenge is consumed even when it fails. */
     uint8_t bsalt[16];

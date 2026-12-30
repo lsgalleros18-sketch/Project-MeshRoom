@@ -322,9 +322,12 @@ export async function startMock(overrides = {}) {
           return json({ error: 'queued', position }, 202);
         }
         const account = state.users.find((u) => u.user === body.user);
+        /* Like the firmware, an unknown name gets the same refusal as a wrong
+           password, and the challenge above looks normal for any name. */
+        if (!account) return fail('invalid_credentials');
         state.signed_in = true;
         state.user = body.user;
-        state.admin = account ? !!account.admin : body.user === 'admin';
+        state.admin = !!account.admin;
         state.sessions = 1;
         return json({ ok: true }, 200, {
           'set-cookie': `mr_session=${'ab'.repeat(16)}; Path=/; Max-Age=1800; HttpOnly; SameSite=Strict`,

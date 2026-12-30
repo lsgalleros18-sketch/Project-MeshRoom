@@ -203,11 +203,66 @@ bool mesh_auth_add_user(mesh_auth_t *auth, const char *name, bool admin,
 }
 
 /* A removed or rotated account must not keep a live session. */
+static void fail_clear(mesh_auth_t *auth, const char *name);
 static void drop_sessions(mesh_auth_t *auth, const char *name)
 {
     for (unsigned i = 0; i < MESH_AUTH_MAX_SESSIONS; ++i)
         if (auth->sessions[i].used && strcmp(auth->sessions[i].user, name) == 0)
             memset(&auth->sessions[i], 0, sizeof auth->sessions[i]);
+}
+
+static mesh_auth_fail_t *fail_lookup(mesh_auth_t *auth, const char *name, uint32_t station)
+{
+    for (unsigned i = 0; i < MESH_AUTH_FAIL_SLOTS; ++i)
+        if (auth->failures[i].used && auth->failures[i].station == station &&
+            strcmp(auth->failures[i].name, name) == 0) return &auth->failures[i];
+    return NULL;
+}
+
+static mesh_auth_fail_t *fail_get(mesh_auth_t *auth, const char *name, uint32_t station, uint32_t now_ms)
+{
+    mesh_auth_fail_t *slot = NULL, *oldest = NULL;
+    for (unsigned i = 0; i < MESH_AUTH_FAIL_SLOTS; ++i) {
+        mesh_auth_fail_t *e = &auth->failures[i];
+        if (e->used && e->station == station && strcmp(e->name, name) == 0) return e;
+        if (!e->used && !slot) slot = e;
+        if (e->used && (!oldest || (int32_t)(e->last_ms - oldest->last_ms) < 0)) oldest = e;
+    }
+    if (!slot) slot = oldest;
+    memset(slot, 0, sizeof *slot);
+    slot->used = true;
+    slot->station = station;
+    slot->last_ms = now_ms;
+    snprintf(slot->name, sizeof slot->name, "%s", name);
+    return slot;
+}
+
+static void fail_clear(mesh_auth_t *auth, const char *name)
+{
+    for (unsigned i = 0; i < MESH_AUTH_FAIL_SLOTS; ++i)
+        if (auth->failures[i].used && strcmp(auth->failures[i].name, name) == 0)
+            memset(&auth->failures[i], 0, sizeof auth->failures[i]);
+}
+
+static mesh_auth_result_t fail_record(mesh_auth_fail_t *fail, uint32_t now_ms)
+{
+    fail->last_ms = now_ms;
+    if (++fail->fails >= MESH_AUTH_FAIL_MAX) {
+        fail->fails = 0;
+        fail->lock_until = now_ms + MESH_AUTH_LOCK_MS;
+        return MESH_AUTH_LOCKED;
+    }
+    return MESH_AUTH_BAD;
+}
+
+bool mesh_auth_login_locked(const mesh_auth_t *auth, const char *name, uint32_t station,
+                            uint32_t now_ms, uint32_t *retry_ms)
+{
+    if (!auth || !name) return false;
+    mesh_auth_fail_t *fail = fail_lookup((mesh_auth_t *)auth, name, station);
+    if (!fail || !fail->lock_until || (int32_t)(now_ms - fail->lock_until) >= 0) return false;
+    if (retry_ms) *retry_ms = fail->lock_until - now_ms;
+    return true;
 }
 
 bool mesh_auth_remove_user(mesh_auth_t *auth, const char *name)
@@ -222,6 +277,7 @@ bool mesh_auth_remove_user(mesh_auth_t *auth, const char *name)
     }
     memset(user, 0, sizeof *user);
     drop_sessions(auth, name);
+    fail_clear(auth, name);
     return true;
 }
 
@@ -272,8 +328,7 @@ bool mesh_auth_set_verifier(mesh_auth_t *auth, const char *name,
     if (!user || !salt || !verifier) return false;
     memcpy(user->salt, salt, MESH_AUTH_SALT);
     memcpy(user->verifier, verifier, MESH_AUTH_VERIFIER);
-    user->fails = 0;
-    user->lock_until = 0;
+    fail_clear(auth, name);
     drop_sessions(auth, name);
     return true;
 }
@@ -348,30 +403,25 @@ static void hex_token(const uint8_t token[16], char out[MESH_AUTH_TOKEN_CHARS + 
     out[MESH_AUTH_TOKEN_CHARS] = 0;
 }
 
-mesh_auth_result_t mesh_auth_login(mesh_auth_t *auth, const char *name, const uint8_t proof[32],
-                                   const uint8_t token[16], uint32_t now_ms, unsigned *queue_position)
+mesh_auth_result_t mesh_auth_login_station(mesh_auth_t *auth, const char *name, const uint8_t proof[32],
+                                           const uint8_t token[16], uint32_t station, uint32_t now_ms,
+                                           unsigned *queue_position)
 {
     if (queue_position) *queue_position = 0;
     if (!auth || !name || !proof || !token) return MESH_AUTH_BAD;
     mesh_auth_purge(auth, now_ms);
+    mesh_auth_fail_t *fail = fail_lookup(auth, name, station);
+    if (fail && fail->lock_until && (int32_t)(now_ms - fail->lock_until) < 0) return MESH_AUTH_LOCKED;
     mesh_auth_user_t *user = mesh_auth_find(auth, name);
-    if (!user) return MESH_AUTH_BAD;
+    if (!user) return fail_record(fail_get(auth, name, station, now_ms), now_ms);
     if (!user->enabled) return MESH_AUTH_BAD;
-    if (user->lock_until && (int32_t)(now_ms - user->lock_until) < 0) return MESH_AUTH_LOCKED;
     if (!user->challenge_live) return MESH_AUTH_NO_CHALLENGE;
     user->challenge_live = false;
     uint8_t expected[32];
     mesh_auth_proof(user->verifier, user->challenge, expected);
-    if (memcmp(expected, proof, sizeof expected) != 0) {
-        if (++user->fails >= MESH_AUTH_FAIL_MAX) {
-            user->fails = 0;
-            user->lock_until = now_ms + MESH_AUTH_LOCK_MS;
-            return MESH_AUTH_LOCKED;
-        }
-        return MESH_AUTH_BAD;
-    }
-    user->fails = 0;
-    user->lock_until = 0;
+    if (memcmp(expected, proof, sizeof expected) != 0)
+        return fail_record(fail_get(auth, name, station, now_ms), now_ms);
+    if (fail) { fail->fails = 0; fail->lock_until = 0; fail->last_ms = now_ms; }
     for (unsigned i = 0; i < auth->cap; ++i) {
         mesh_auth_session_t *s = &auth->sessions[i];
         if (s->used) continue;
@@ -399,6 +449,12 @@ mesh_auth_result_t mesh_auth_login(mesh_auth_t *auth, const char *name, const ui
     }
     if (queue_position) *queue_position = position;
     return MESH_AUTH_QUEUED;
+}
+
+mesh_auth_result_t mesh_auth_login(mesh_auth_t *auth, const char *name, const uint8_t proof[32],
+                                   const uint8_t token[16], uint32_t now_ms, unsigned *queue_position)
+{
+    return mesh_auth_login_station(auth, name, proof, token, 0, now_ms, queue_position);
 }
 
 static bool session_lookup(mesh_auth_t *auth, const char *token, uint32_t now_ms, bool touch,

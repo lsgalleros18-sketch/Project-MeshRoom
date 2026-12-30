@@ -27,6 +27,7 @@
 #define MESH_AUTH_IDLE_MS (30u * 60u * 1000u)
 #define MESH_AUTH_LOCK_MS (5u * 60u * 1000u)
 #define MESH_AUTH_FAIL_MAX 5
+#define MESH_AUTH_FAIL_SLOTS 8
 #define MESH_AUTH_CHALLENGE_MS 60000u
 #define MESH_AUTH_WAIT_MS 60000u
 
@@ -40,8 +41,6 @@ typedef struct {
     bool builtin;
     uint8_t salt[MESH_AUTH_SALT];
     uint8_t verifier[MESH_AUTH_VERIFIER];
-    uint8_t fails;
-    uint32_t lock_until;
     /* One challenge slot per account: two users who ask for a challenge in the
      * same minute no longer cancel each other's login. */
     uint8_t challenge[MESH_AUTH_CHALLENGE];
@@ -57,9 +56,21 @@ typedef struct {
     uint32_t last_ms;
 } mesh_auth_session_t;
 
+/* Failed logins are counted per station and account, so one client cannot
+ * lock an account for everyone else. */
+typedef struct {
+    bool used;
+    uint32_t station;
+    char name[MESH_AUTH_NAME];
+    uint8_t fails;
+    uint32_t lock_until;
+    uint32_t last_ms;
+} mesh_auth_fail_t;
+
 typedef struct {
     mesh_auth_user_t users[MESH_AUTH_MAX_USERS];
     mesh_auth_session_t sessions[MESH_AUTH_MAX_SESSIONS];
+    mesh_auth_fail_t failures[MESH_AUTH_FAIL_SLOTS];
     unsigned cap;
     struct {
         bool used;
@@ -125,9 +136,16 @@ void mesh_auth_new_challenge(mesh_auth_t *auth, const char *name,
                              const uint8_t random[MESH_AUTH_CHALLENGE], uint32_t now_ms);
 
 /* Consumes the challenge, then either opens a session, or queues the caller.
- * `queue_position` is 1-based and only set for MESH_AUTH_QUEUED. */
+ * `queue_position` is 1-based and only set for MESH_AUTH_QUEUED. The station
+ * (client address) separates the failure counters; mesh_auth_login uses 0. */
+mesh_auth_result_t mesh_auth_login_station(mesh_auth_t *auth, const char *name, const uint8_t proof[32],
+                                           const uint8_t token[16], uint32_t station, uint32_t now_ms,
+                                           unsigned *queue_position);
 mesh_auth_result_t mesh_auth_login(mesh_auth_t *auth, const char *name, const uint8_t proof[32],
                                    const uint8_t token[16], uint32_t now_ms, unsigned *queue_position);
+/* True while this station is locked out for this name; retry_ms gets the wait. */
+bool mesh_auth_login_locked(const mesh_auth_t *auth, const char *name, uint32_t station,
+                            uint32_t now_ms, uint32_t *retry_ms);
 
 /* True when the token names a live session; refreshes its idle timer. */
 bool mesh_auth_session(mesh_auth_t *auth, const char *token, uint32_t now_ms,
