@@ -31,7 +31,7 @@
 #define LORA_NSS_GPIO       GPIO_NUM_10
 #define LORA_RST_GPIO       GPIO_NUM_14
 
-/* DIO0 is connected to GPIO4, but not used by this polling test. */
+/* DIO0 is connected to GPIO21, but not used by this polling driver. */
 #define LORA_DIO0_GPIO      GPIO_NUM_21
 
 /* ---------- Radio configuration ---------- */

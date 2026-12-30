@@ -8,6 +8,7 @@
 #include "mesh_identity.h"
 #include "mesh_web.h"
 #include "messaging/message_receive.h"
+#include "nvs.h"
 #include "messaging/message_send.h"
 #include "persistence/counter_store.h"
 #include "persistence/keys.h"

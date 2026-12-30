@@ -97,8 +97,7 @@ mesh_parse_result_t mesh_packet_parse(const uint8_t *buf, size_t length,
                                       mesh_packet_t *out);
 
 /* Protocol v3 frame, frozen in MASTERLIST.md C.1. The 16-byte tag is opaque to
- * this layer: the AEAD layer seals and verifies it. Until the firmware path
- * migrates, v2 above is still what main.c transmits. */
+ * this layer: the AEAD layer seals and verifies it. */
 #define MESH_V3_VERSION 3
 #define MESH_TYPE_HELLO 0x03
 /* Announces which local accounts live on the sending node, so a peer can address

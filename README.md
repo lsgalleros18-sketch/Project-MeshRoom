@@ -25,8 +25,8 @@ carries a status box. `PINOUT.md` is the full wiring sheet.
 - **Rate limit**: limits how many frames one node can send in a window.
 - **Signed identity**: each node makes an ECDSA P-256 signing key and pins the
   keys of peers it hears. The console can forget a peer pin.
-- **Encryption**: frames are encrypted with a shared key. Without a stored key,
-  the build-time development key is used.
+- **Encryption**: frames are encrypted with a shared key stored in NVS. With no
+  stored key the radio stays off.
 - **Neighbours and routes**: the node tracks nodes it hears (RSSI, two-way) and
   builds route records for them.
 
@@ -223,7 +223,8 @@ setup page. Setup stores the Node ID (1-9999, numeric, no leading zeros, unique
 in the mesh), the node name (1-20 UTF-8 bytes after trimming; reserved names
 `admin`, `administrator`, `system`, `meshroom`, `moderator` are rejected) and
 the admin account (username, password, confirm password; username cannot be
-`admin`) together in NVS, then reboots. The admin fields are required.
+`admin`) together in NVS, then reboots. The admin fields are optional: leave
+all three empty to use the built-in admin, or fill all three to add an admin.
 
 A configured node keeps the same `MeshRoom` AP name, with no passphrase, so
 anyone in range can join the Wi-Fi and create an account, but everyone must
@@ -293,8 +294,8 @@ CI runs the same suite on Linux and a fresh firmware build on every push.
 
 ## Known gaps
 
-- Frames are encrypted with a build-time development key unless a key is stored
-  in NVS; per-mesh key provisioning and rotation are not implemented.
+- Frames are encrypted with a shared key stored in NVS; with no stored key the
+  radio stays off. Per-mesh key provisioning and rotation are not implemented.
 - The outbox and the recipient mailbox are NVS blobs with fixed slot counts, so
   both are bounded rather than RAM-only; a queue that overflows drops its oldest
   entry, and mail expiry is measured against uptime, so it is re-armed on boot
