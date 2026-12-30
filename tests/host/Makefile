@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -I../../../.pio/packages/framework-espidf/components/freertos/FreeRTOS-Kernel/include
 
 .PHONY: test clean
-test: test_protocol test_manager test_dns test_storage test_archive test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route test_mailbox test_schedule test_rtc
+test: test_protocol test_manager test_dns test_storage test_archive test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route test_mailbox test_schedule test_rtc test_counter
 
 test_protocol: test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_protocol.h ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c
 	$(CC) $(CFLAGS) -I../../src test_protocol.c ../../src/mesh_protocol.c ../../src/mesh_route.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
@@ -92,5 +92,9 @@ test_route: test_route.c ../../src/mesh_route.c ../../src/mesh_route.h ../../src
 	$(CC) $(CFLAGS) -I../../src test_route.c ../../src/mesh_route.c ../../src/mesh_protocol.c ../../src/mesh_crypto.c mesh_crypto_double.c -o $@
 	./$@
 
+test_counter: test_counter.c fake_nvs.c ../../src/persistence/counter_store.c ../../src/persistence/counter_store.h ../../src/mesh_filter.h
+	$(CC) $(CFLAGS) -I. -I../../src test_counter.c fake_nvs.c ../../src/persistence/counter_store.c ../../src/mesh_filter.c -o $@
+	./$@
+
 clean:
-	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route test_mailbox test_schedule test_rtc
+	rm -f test_protocol test_manager test_dns test_storage test_sdtest test_filter test_crypto test_radio test_relay test_ratelimit test_auth test_mesh test_neighbour test_airtime test_identity test_outbox test_hold test_route test_mailbox test_schedule test_rtc test_counter

@@ -89,7 +89,14 @@ void app_main(void)
         cli_task_start();
         return;
     }
-    counter_store_load();
+    esp_err_t counter_result = counter_store_load();
+    if (counter_result != ESP_OK) {
+        printf("[SETUP] Radio disabled: counter store failed: %s.\n", esp_err_to_name(counter_result));
+        mesh_display_init();
+        mesh_display_status("COUNTERS", "UNAVAILABLE", esp_err_to_name(counter_result), "RADIO OFF");
+        cli_task_start();
+        return;
+    }
     identity_key_load();
     outbox_load();
     mailbox_load();

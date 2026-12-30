@@ -3,11 +3,15 @@
 
 #include <stdint.h>
 
-void counter_store_init(void);
-/* Reserves one 256-value block per counter in NVS. */
-void counter_store_load(void);
+#include "esp_err.h"
 
-/* Frame sequence, frame nonce and the route records' own sequence. */
+void counter_store_init(void);
+/* Reserves one 256-value block per counter in NVS. Returns an error when any
+ * read, write or commit fails; the caller must then keep the radio off. */
+esp_err_t counter_store_load(void);
+
+/* Frame sequence, frame nonce and the route records' own sequence. They return
+ * 0 when no value can be reserved; callers must send nothing on 0. */
 uint64_t next_seq(void);
 uint64_t next_nonce(void);
 uint64_t next_route_seq(void);
