@@ -89,7 +89,7 @@ void app_main(void)
         cli_task_start();
         return;
     }
-    esp_err_t counter_result = counter_store_load();
+    esp_err_t counter_result = counter_store_load(&s_nonce_prefix);
     if (counter_result != ESP_OK) {
         printf("[SETUP] Radio disabled: counter store failed: %s.\n", esp_err_to_name(counter_result));
         mesh_display_init();
@@ -97,6 +97,7 @@ void app_main(void)
         cli_task_start();
         return;
     }
+    printf("[CRYPTO] Nonce prefix %08x (stored)\n", (unsigned)s_nonce_prefix);
     identity_key_load();
     outbox_load();
     mailbox_load();

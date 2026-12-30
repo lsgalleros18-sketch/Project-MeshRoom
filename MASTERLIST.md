@@ -492,18 +492,20 @@ Tag format `[release | phase]`.
 ### 7. Security
 - [x] [V1|P3] `I,B,H` AES-256-GCM, full 16-byte tag (`mesh_crypto.c`, `test_crypto.c`).
 - [x] [V1|P3] `I,B,H` 12-byte nonce (prefix + 64-bit counter) (`mesh_v3_nonce`, `test_protocol.c`).
-- [x] [V1|P3] `I,B,H` Prefix uniqueness is structural, not a check an operator has to
-  make: `mesh_nonce_prefix(node)` is `0x4D52` in the high half and the node id in
-  the low half, so two nodes with different ids cannot collide, and the node id is
-  already required to be unique. Host test walks every valid id (1–9999).
-  Because nothing enforces id uniqueness across units, the node also detects the
-  failure at runtime: a frame claiming this node's id under this node's prefix
-  from another radio is dropped unrelayed and reported (`mesh_nonce_conflict`,
-  `status` shows the count), so a duplicated id is loud instead of a forgery path.
+- [x] [V1|P3] `I,B,H` Nonce prefix is random 32 bits stored in NVS (`nonce_prefix`).
+  A missing prefix or missing `nonce_next` (including after factory reset) makes
+  a new prefix and commits it before the radio starts; a failed read or commit
+  keeps the radio off. This replaces the old derived-from-node-id prefix, which
+  repeated old (key, nonce) pairs after a reset. The replay window is keyed by
+  (tx_node, nonce_prefix), so a reset node's low counters are accepted while
+  pre-reset frames stay rejected. Host tests cover counter failure modes, prefix
+  reset and replay through the node pipeline.
 - [x] [V1|P3] `I,B,H` Persistent counters with 256-value reservation: `take_counter` commits the
-  block to NVS before handing out a value; block arithmetic host-tested.
-- [~] [V1|P3] 64-packet replay window per transmitter (`mesh_replay_table`); it is held in
-  RAM, so a reboot forgets it and relies on the persisted sequence counters.
+  block to NVS before handing out a value; NVS errors fail closed and a block is
+  never rewound below a value already issued this boot; block arithmetic host-tested.
+- [~] [V1|P3] 64-packet replay window per (tx_node, nonce_prefix) (`mesh_replay_table`);
+  it is held in RAM, so a reboot forgets it and relies on the persisted sequence
+  counters. The NVS blob is version 2 (`MRP2`).
 - [~] [V1|P3] Key provisioning instructions: `key set <64 hex>` exists and prints only the
   fingerprint, but the written procedure is still missing.
 - [x] [V1|P3] Key rotation procedure. `I` Generate `openssl rand -hex 32`, run `key set <64 hex>` on every node (each one stores it and reboots), then compare the `[CRYPTO] Key fingerprint` line on each: they must match, and a node still on the old key shows a different fingerprint and its frames fail authentication. Rotating a node's identity key is followed on its peers by `identity forget <node>`, which drops the old pin so the next signed record re-pins.
@@ -796,7 +798,7 @@ The optional H0 bench check may run once the transport interface exists
 5. `[x]` Record the host test framework (plain `make` + `assert`, plus
    `tests/host/run_suites.sh` for the Application Control policy).
 6. `[x]` Finish the packet field table and calculate true payload after crypto overhead (C.1: 209 payload, 142 message).
-7. `[x]` Document key provisioning (§7); nonce prefixes need none, they follow the node id.
+7. `[x]` Document key provisioning (§7); nonce prefixes are random per boot and stored in NVS.
 8. `[~]` Verify counter and replay implementation against the nonce rules (block
    and window arithmetic host-tested; neither is persisted or wired).
 9. `[~]` Confirm storage behaviour against the real partition layout (partition CSV includes the LittleFS partition and the image builds; flash mount on the board not tested).

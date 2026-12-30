@@ -20,6 +20,7 @@ extern host_nvs_state_t host_nvs;
 void host_nvs_reset(void);
 void host_nvs_put_u64(const char *key, uint64_t value);
 int host_nvs_has(const char *key);
+void host_nvs_erase(const char *key);
 
 esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t open_mode, nvs_handle_t *out_handle);
 void nvs_close(nvs_handle_t handle);

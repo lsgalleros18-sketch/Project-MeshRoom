@@ -24,6 +24,7 @@ typedef struct {
     mesh_node_t node;
     mesh_dedup_entry_t entries[DEDUP_ENTRIES];
     uint16_t self;
+    uint32_t nonce_prefix;
     uint64_t next_seq;
     uint64_t next_nonce;
     unsigned delivered;
@@ -47,6 +48,7 @@ static void nodes_reset_n(unsigned count)
         sim_node_t *node = &s_sim[i];
         memset(node, 0, sizeof *node);
         node->self = (uint16_t)(i + 1);
+        node->nonce_prefix = 0x1000u + node->self;
         node->next_seq = 1;
         node->next_nonce = 1;
         mesh_node_init(&node->node, node->self, &s_key, node->entries, DEDUP_ENTRIES);
@@ -69,7 +71,7 @@ static void seal_and_send(sim_node_t *node, mesh_v3_frame_t *frame)
     uint8_t bytes[MESH_V3_MAX_FRAME];
     size_t length = 0;
     frame->tx_node = node->self;
-    frame->nonce_prefix = 0x1000u + node->self;
+    frame->nonce_prefix = node->nonce_prefix;
     frame->nonce_counter = node->next_nonce++;
     assert(mesh_node_seal(&s_key, frame, bytes, sizeof bytes, &length));
     mock_bus_select(node->self - 1);
@@ -389,6 +391,53 @@ static void test_twenty_nodes(void)
     assert(s_sim[0].delivered == 0);
 }
 
+/* A factory-reset node gets a new prefix and low counters again. The peer keeps
+ * its old replay window, accepts the new prefix, and still rejects a replay of
+ * the pre-reset frame. */
+static void test_reset_prefix_replay(void)
+{
+    nodes_reset_n(2);
+    mock_bus_link_all(false);
+    mock_bus_set_link(0, 1, true);
+    mock_bus_set_link(1, 0, true);
+
+    mesh_v3_frame_t old = { .type = MESH_TYPE_DATA, .flags = MESH_V3_FLAG_BROADCAST,
+        .origin_node = 1, .origin_seq = 700, .origin_hop_limit = 4, .remaining_hops = 4,
+        .tx_node = 1, .nonce_prefix = 0x1001u, .nonce_counter = 100 };
+    uint8_t encoded[MESH_V3_MAX_PAYLOAD]; size_t encoded_length = 0;
+    assert(mesh_v3_payload_encode("Tester", "before reset", encoded, sizeof encoded,
+                                  &encoded_length));
+    old.payload_length = (uint8_t)encoded_length;
+    memcpy(old.payload, encoded, encoded_length);
+    uint8_t old_bytes[MESH_V3_MAX_FRAME]; size_t old_length = 0;
+    assert(mesh_node_seal(&s_key, &old, old_bytes, sizeof old_bytes, &old_length));
+    mock_bus_select(0);
+    (void)mock_bus_radio()->send(old_bytes, old_length);
+    pump(20);
+    assert(s_sim[1].delivered == 1);
+
+    /* Reset: new prefix, counters start low again. */
+    s_sim[0].nonce_prefix = 0x22220001u;
+    s_sim[0].next_seq = 1;
+    s_sim[0].next_nonce = 1;
+    mesh_v3_frame_t fresh = { .type = MESH_TYPE_DATA, .flags = MESH_V3_FLAG_BROADCAST,
+        .origin_node = 1, .origin_seq = 1, .origin_hop_limit = 4, .remaining_hops = 4,
+        .payload_length = (uint8_t)encoded_length };
+    assert(mesh_v3_payload_encode("Tester", "after reset", encoded, sizeof encoded,
+                                  &encoded_length));
+    fresh.payload_length = (uint8_t)encoded_length;
+    memcpy(fresh.payload, encoded, encoded_length);
+    seal_and_send(&s_sim[0], &fresh);
+    pump(20);
+    assert(s_sim[1].delivered == 2);
+
+    /* The pre-reset frame is still rejected under its old prefix window. */
+    mock_bus_select(0);
+    (void)mock_bus_radio()->send(old_bytes, old_length);
+    pump(20);
+    assert(s_sim[1].delivered == 2 && s_sim[1].replay == 1);
+}
+
 /* A group frame is delivered once on this node, not once per account: the
  * per-account fan-out called back into itself until the stack ran out. */
 static void test_group_delivers_once(void)
@@ -414,6 +463,7 @@ int main(void)
 {
     test_group_delivers_once();
     test_group_frame_delivers_once();
+    test_reset_prefix_replay();
     test_flood_chain();
     test_direct_and_ack();
     test_hop_limit_one();

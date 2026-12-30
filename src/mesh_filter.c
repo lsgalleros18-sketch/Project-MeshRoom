@@ -68,11 +68,12 @@ bool mesh_dedup_observe(mesh_dedup_cache_t *cache, uint16_t origin_node,
 }
 
 static mesh_replay_window_t *replay_window(mesh_replay_table_t *table,
-                                           uint16_t tx_node)
+                                           uint16_t tx_node, uint32_t nonce_prefix)
 {
     for (size_t i = 0; i < MESH_NODE_LIMIT; i++)
     {
-        if (table->windows[i].tx_node == tx_node)
+        if (table->windows[i].tx_node == tx_node &&
+            table->windows[i].nonce_prefix == nonce_prefix)
         {
             return &table->windows[i];
         }
@@ -80,6 +81,7 @@ static mesh_replay_window_t *replay_window(mesh_replay_table_t *table,
     mesh_replay_window_t *window = &table->windows[table->next];
     table->next = (table->next + 1) % MESH_NODE_LIMIT;
     window->tx_node = tx_node;
+    window->nonce_prefix = nonce_prefix;
     window->highest = 0;
     window->seen = 0;
     return window;
@@ -94,6 +96,7 @@ void mesh_replay_init(mesh_replay_table_t *table)
     for (size_t i = 0; i < MESH_NODE_LIMIT; i++)
     {
         table->windows[i].tx_node = 0;
+        table->windows[i].nonce_prefix = 0;
         table->windows[i].highest = 0;
         table->windows[i].seen = 0;
     }
@@ -101,13 +104,14 @@ void mesh_replay_init(mesh_replay_table_t *table)
 }
 
 mesh_replay_result_t mesh_replay_observe(mesh_replay_table_t *table,
-                                         uint16_t tx_node, uint64_t counter)
+                                         uint16_t tx_node, uint32_t nonce_prefix,
+                                         uint64_t counter)
 {
     if (table == NULL || tx_node == 0)
     {
         return MESH_REPLAY_STALE;
     }
-    mesh_replay_window_t *window = replay_window(table, tx_node);
+    mesh_replay_window_t *window = replay_window(table, tx_node, nonce_prefix);
     if (window->seen == 0)
     {
         window->highest = counter;
@@ -181,14 +185,15 @@ size_t mesh_replay_table_store(const mesh_replay_table_t *table, uint8_t *out,
                                size_t capacity)
 {
     if (!table || !out || capacity < 5) return 0;
-    out[0] = 'M'; out[1] = 'R'; out[2] = 'P'; out[3] = '1';
+    out[0] = 'M'; out[1] = 'R'; out[2] = 'P'; out[3] = '2';
     out[4] = (uint8_t)(table->next % MESH_NODE_LIMIT);
     size_t used = 5;
     for (size_t i = 0; i < MESH_NODE_LIMIT; ++i) {
         const mesh_replay_window_t *w = &table->windows[i];
-        if (used + 18 > capacity) return 0;
+        if (used + 22 > capacity) return 0;
         out[used++] = (uint8_t)(w->tx_node & 0xFF);
         out[used++] = (uint8_t)(w->tx_node >> 8);
+        for (unsigned b = 0; b < 4; ++b) out[used++] = (uint8_t)(w->nonce_prefix >> (b * 8));
         for (unsigned b = 0; b < 8; ++b) out[used++] = (uint8_t)(w->highest >> (b * 8));
         for (unsigned b = 0; b < 8; ++b) out[used++] = (uint8_t)(w->seen >> (b * 8));
     }
@@ -199,9 +204,9 @@ bool mesh_replay_table_load(mesh_replay_table_t *table, const uint8_t *data,
                             size_t length)
 {
     if (!table || !data || length < 5) return false;
-    if (data[0] != 'M' || data[1] != 'R' || data[2] != 'P' || data[3] != '1') return false;
+    if (data[0] != 'M' || data[1] != 'R' || data[2] != 'P' || data[3] != '2') return false;
     if (data[4] >= MESH_NODE_LIMIT) return false;
-    if (length < 5 + MESH_NODE_LIMIT * 18) return false;
+    if (length < 5 + MESH_NODE_LIMIT * 22) return false;
     mesh_replay_init(table);
     table->next = data[4];
     size_t p = 5;
@@ -209,7 +214,8 @@ bool mesh_replay_table_load(mesh_replay_table_t *table, const uint8_t *data,
         mesh_replay_window_t *w = &table->windows[i];
         w->tx_node = (uint16_t)(data[p] | ((uint16_t)data[p + 1] << 8));
         p += 2;
-        w->highest = 0; w->seen = 0;
+        w->nonce_prefix = 0; w->highest = 0; w->seen = 0;
+        for (unsigned b = 0; b < 4; ++b) w->nonce_prefix |= (uint32_t)data[p++] << (b * 8);
         for (unsigned b = 0; b < 8; ++b) w->highest |= (uint64_t)data[p++] << (b * 8);
         for (unsigned b = 0; b < 8; ++b) w->seen |= (uint64_t)data[p++] << (b * 8);
     }

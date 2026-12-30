@@ -597,14 +597,6 @@ bool mesh_name_reserved(const char *name, size_t length)
     return false;
 }
 
-/* Nonce prefix for this transmitter: 'MR' in the high half and the node id in
- * the low half, so two nodes with different ids can never share a prefix and
- * no provisioning step has to compare them. */
-uint32_t mesh_nonce_prefix(uint16_t node_id)
-{
-    return 0x4D520000u | (uint32_t)node_id;
-}
-
 /* Another transmitter using this node's identity and nonce prefix. Two nodes
  * that share a prefix also share counter space, so their frames are
  * indistinguishable: that is a forgery, not traffic. A relay re-seals with its

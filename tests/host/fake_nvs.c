@@ -17,8 +17,10 @@ host_nvs_state_t host_nvs;
 
 void host_nvs_reset(void)
 {
+    uint32_t seed = host_nvs.random_seed;
     memset(s_slots, 0, sizeof s_slots);
     host_nvs = (host_nvs_state_t){0};
+    host_nvs.random_seed = seed;
 }
 
 static slot_t *find_slot(const char *key, int create)
@@ -48,6 +50,12 @@ int host_nvs_has(const char *key)
 {
     slot_t *s = find_slot(key, 0);
     return s && s->has;
+}
+
+void host_nvs_erase(const char *key)
+{
+    slot_t *s = find_slot(key, 0);
+    if (s) memset(s, 0, sizeof *s);
 }
 
 esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t open_mode, nvs_handle_t *out_handle)

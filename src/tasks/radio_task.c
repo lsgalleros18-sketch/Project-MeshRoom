@@ -196,7 +196,7 @@ static void radio_task(void *arg)
         static uint32_t s_replay_save_ms;
         if ((int32_t)(now_ms - s_replay_save_ms) >= 60000) {
             s_replay_save_ms = now_ms;
-            size_t sz = 4 + 1 + MESH_NODE_LIMIT * (2 + 8 + 8);
+            size_t sz = MESH_REPLAY_BLOB_SIZE;
             if (sz) {
                 uint8_t *buf = malloc(sz);
                 if (buf && mesh_replay_table_store(&s_node.replay, buf, sz) == sz) {

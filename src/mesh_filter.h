@@ -52,6 +52,7 @@ typedef enum {
  * the highest counter seen. */
 typedef struct {
     uint16_t tx_node; /* 0 while the slot is free */
+    uint32_t nonce_prefix;
     uint64_t highest;
     uint64_t seen;
 } mesh_replay_window_t;
@@ -63,13 +64,16 @@ typedef struct {
 
 void mesh_replay_init(mesh_replay_table_t *table);
 /* Accepts a counter once, rejects a repeat and rejects anything more than 63
- * behind the highest counter seen from that transmitter. */
+ * behind the highest counter seen from that transmitter. The window is keyed
+ * by (tx_node, nonce_prefix) so a factory-reset node starts a new window while
+ * old frames under its previous prefix stay rejected. */
 mesh_replay_result_t mesh_replay_observe(mesh_replay_table_t *table,
-                                         uint16_t tx_node, uint64_t counter);
+                                         uint16_t tx_node, uint32_t nonce_prefix,
+                                         uint64_t counter);
 
 /* Save and restore the whole window table as one NVS blob. Store returns the
  * bytes written, or 0 when the buffer is too small. */
-#define MESH_REPLAY_BLOB_SIZE (4u + 1u + MESH_NODE_LIMIT * (2u + 8u + 8u))
+#define MESH_REPLAY_BLOB_SIZE (4u + 1u + MESH_NODE_LIMIT * (2u + 4u + 8u + 8u))
 size_t mesh_replay_table_store(const mesh_replay_table_t *table, uint8_t *out,
                                size_t capacity);
 bool mesh_replay_table_load(mesh_replay_table_t *table, const uint8_t *data,

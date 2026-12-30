@@ -59,7 +59,7 @@ mesh_node_result_t mesh_node_receive(mesh_node_t *node, uint8_t *frame,
     /* Neighbour RSSI belongs to the radio backend, which is the only place
      * that knows it; observing 0 dBm here dragged every reading to full bars. */
 
-    if (mesh_replay_observe(&node->replay, parsed->tx_node, parsed->nonce_counter) != MESH_REPLAY_ACCEPT)
+    if (mesh_replay_observe(&node->replay, parsed->tx_node, parsed->nonce_prefix, parsed->nonce_counter) != MESH_REPLAY_ACCEPT)
     {
         result.status = MESH_NODE_REPLAY;
         return result;

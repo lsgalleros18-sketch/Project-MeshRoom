@@ -30,9 +30,6 @@ bool keys_load(void)
                  length == sizeof s_key.bytes;
         nvs_close(h);
     }
-    /* The prefix is derived, not stored: a random one per node can collide and
-     * nothing could check it. */
-    s_nonce_prefix = mesh_nonce_prefix(s_self_node);
     if (!stored) {
         printf("[CRYPTO] No stored key; radio stays off.\n");
         return false;
@@ -45,7 +42,6 @@ bool keys_load(void)
     } else {
         printf("[CRYPTO] Key fingerprint unavailable\n");
     }
-    printf("[CRYPTO] Nonce prefix %08x (derived from node id)\n", (unsigned)s_nonce_prefix);
     return true;
 }
 

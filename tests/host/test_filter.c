@@ -48,45 +48,52 @@ static void test_replay(void)
     mesh_replay_init(&table);
     assert(MESH_REPLAY_WINDOW_SIZE == 64);
 
-    assert(mesh_replay_observe(&table, 7, 0) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 7, 0) == MESH_REPLAY_DUPLICATE);
-    assert(mesh_replay_observe(&table, 7, 1) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 7, 0) == MESH_REPLAY_DUPLICATE);
-    assert(mesh_replay_observe(&table, 7, 5) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 7, 3) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 7, 3) == MESH_REPLAY_DUPLICATE);
-    assert(mesh_replay_observe(&table, 7, 4) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 7, 5) == MESH_REPLAY_DUPLICATE);
+    assert(mesh_replay_observe(&table, 7, 0x11, 0) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 7, 0x11, 0) == MESH_REPLAY_DUPLICATE);
+    assert(mesh_replay_observe(&table, 7, 0x11, 1) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 7, 0x11, 0) == MESH_REPLAY_DUPLICATE);
+    assert(mesh_replay_observe(&table, 7, 0x11, 5) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 7, 0x11, 3) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 7, 0x11, 3) == MESH_REPLAY_DUPLICATE);
+    assert(mesh_replay_observe(&table, 7, 0x11, 4) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 7, 0x11, 5) == MESH_REPLAY_DUPLICATE);
 
     /* 63 behind is inside the window, 64 behind is stale */
-    assert(mesh_replay_observe(&table, 8, 100) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 8, 37) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 8, 37) == MESH_REPLAY_DUPLICATE);
-    assert(mesh_replay_observe(&table, 8, 36) == MESH_REPLAY_STALE);
+    assert(mesh_replay_observe(&table, 8, 0x11, 100) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 8, 0x11, 37) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 8, 0x11, 37) == MESH_REPLAY_DUPLICATE);
+    assert(mesh_replay_observe(&table, 8, 0x11, 36) == MESH_REPLAY_STALE);
 
     /* a large forward jump discards the old bitmap instead of shifting it */
-    assert(mesh_replay_observe(&table, 9, 0) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 9, 1000) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 9, 999) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 9, 0) == MESH_REPLAY_STALE);
+    assert(mesh_replay_observe(&table, 9, 0x11, 0) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 9, 0x11, 1000) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 9, 0x11, 999) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 9, 0x11, 0) == MESH_REPLAY_STALE);
 
     /* windows are per transmitter */
-    assert(mesh_replay_observe(&table, 10, 0) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 7, 6) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 10, 0x11, 0) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 7, 0x11, 6) == MESH_REPLAY_ACCEPT);
+
+    /* A new nonce prefix from the same node is a separate window: its low
+     * counters are accepted while the old prefix's frames stay rejected. */
+    assert(mesh_replay_observe(&table, 7, 0x22, 1) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 7, 0x11, 6) == MESH_REPLAY_DUPLICATE);
+    assert(mesh_replay_observe(&table, 7, 0x11, 1000) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 7, 0x11, 1000) == MESH_REPLAY_DUPLICATE);
 
     /* an invalid transmitter ID is never accepted */
-    assert(mesh_replay_observe(&table, 0, 1) == MESH_REPLAY_STALE);
-    assert(mesh_replay_observe(NULL, 1, 1) == MESH_REPLAY_STALE);
+    assert(mesh_replay_observe(&table, 0, 0x11, 1) == MESH_REPLAY_STALE);
+    assert(mesh_replay_observe(NULL, 1, 0x11, 1) == MESH_REPLAY_STALE);
 
     /* the table is bounded, and an evicted transmitter starts a new window */
     mesh_replay_init(&table);
     for (uint16_t node = 1; node <= MESH_NODE_LIMIT; node++)
     {
-        assert(mesh_replay_observe(&table, node, 0) == MESH_REPLAY_ACCEPT);
-        assert(mesh_replay_observe(&table, node, 5) == MESH_REPLAY_ACCEPT);
+        assert(mesh_replay_observe(&table, node, 0x11, 0) == MESH_REPLAY_ACCEPT);
+        assert(mesh_replay_observe(&table, node, 0x11, 5) == MESH_REPLAY_ACCEPT);
     }
-    assert(mesh_replay_observe(&table, MESH_NODE_LIMIT + 1, 0) == MESH_REPLAY_ACCEPT);
-    assert(mesh_replay_observe(&table, 1, 5) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, MESH_NODE_LIMIT + 1, 0x11, 0) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&table, 1, 0x11, 5) == MESH_REPLAY_ACCEPT);
 }
 
 static void test_counter_block(void)
@@ -128,13 +135,18 @@ static void test_replay_store(void)
 {
     mesh_replay_table_t t, loaded;
     mesh_replay_init(&t);
-    assert(mesh_replay_observe(&t, 42, 100) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&t, 42, 0xABCD1234u, 100) == MESH_REPLAY_ACCEPT);
     uint8_t blob[MESH_REPLAY_BLOB_SIZE];
     size_t n = mesh_replay_table_store(&t, blob, sizeof blob);
     assert(n == MESH_REPLAY_BLOB_SIZE);
+    assert(blob[3] == '2');
     assert(mesh_replay_table_load(&loaded, blob, n));
-    assert(mesh_replay_observe(&loaded, 42, 100) == MESH_REPLAY_DUPLICATE);
-    assert(mesh_replay_observe(&loaded, 42, 101) == MESH_REPLAY_ACCEPT);
+    assert(mesh_replay_observe(&loaded, 42, 0xABCD1234u, 100) == MESH_REPLAY_DUPLICATE);
+    assert(mesh_replay_observe(&loaded, 42, 0xABCD1234u, 101) == MESH_REPLAY_ACCEPT);
+    /* A blob from the old tx_node-only format is refused. */
+    blob[3] = '1';
+    assert(!mesh_replay_table_load(&loaded, blob, n));
+    blob[3] = '2';
     assert(!mesh_replay_table_store(&t, blob, 4));
     blob[0] = 0;
     assert(!mesh_replay_table_load(&loaded, blob, n));
