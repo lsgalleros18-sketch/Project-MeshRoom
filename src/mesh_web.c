@@ -1195,6 +1195,13 @@ static esp_err_t send_handler(httpd_req_t *r)
     xSemaphoreGive(s_storage_lock);
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);bool reset_again=s_factory_reset_pending,radio_ready=strcmp(s_radio,"Ready")==0;xSemaphoreGive(s_storage_lock);
     if(reset_again)return send_json(r,409,"{\"error\":\"factory_reset_running\"}");
+    uint32_t retry_ms=0;
+    if(!mesh_rl_allow(&s_ratelimit,peer_station(r),(uint32_t)(esp_timer_get_time()/1000),&retry_ms)){
+        unsigned wait=(retry_ms+999u)/1000u;if(!wait)wait=1;
+        char value[16],json[96];snprintf(value,sizeof(value),"%u",wait);
+        snprintf(json,sizeof(json),"{\"error\":\"rate_limited\",\"retry_after_s\":%u}",wait);
+        httpd_resp_set_hdr(r,"Retry-After",value);return send_status_json(r,429,"Too Many Requests",json);
+    }
     /* A DM between two accounts on this node never touches the radio. */
     if(local_dm){
         bool recipient_ok=false;
@@ -1217,13 +1224,6 @@ static esp_err_t send_handler(httpd_req_t *r)
     if(airtime_wait){
         unsigned wait=(airtime_wait+999u)/1000u;char value[16],json[96];snprintf(value,sizeof(value),"%u",wait);
         snprintf(json,sizeof(json),"{\"error\":\"airtime_exhausted\",\"retry_after_s\":%u}",wait);
-        httpd_resp_set_hdr(r,"Retry-After",value);return send_status_json(r,429,"Too Many Requests",json);
-    }
-    uint32_t retry_ms=0;
-    if(!mesh_rl_allow(&s_ratelimit,peer_station(r),(uint32_t)(esp_timer_get_time()/1000),&retry_ms)){
-        unsigned wait=(retry_ms+999u)/1000u;if(!wait)wait=1;
-        char value[16],json[96];snprintf(value,sizeof(value),"%u",wait);
-        snprintf(json,sizeof(json),"{\"error\":\"rate_limited\",\"retry_after_s\":%u}",wait);
         httpd_resp_set_hdr(r,"Retry-After",value);return send_status_json(r,429,"Too Many Requests",json);
     }
     uint32_t handle=mesh_web_reserve_outbound(destination,to,text,sender,owner);
