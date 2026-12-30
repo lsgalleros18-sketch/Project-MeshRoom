@@ -1,6 +1,7 @@
 #include "persistence/keys.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app_state.h"
@@ -107,10 +108,8 @@ void identity_key_load(void)
         printf("[IDENTITY] Signing key unavailable; records stay unsigned and are not addressable.\n");
         return;
     }
-    mesh_crypto_key_t head = { 0 };
-    memcpy(head.bytes, s_id_pub, sizeof head.bytes);
-    char fingerprint[9] = "????????";
-    (void)mesh_crypto_key_fingerprint(&head, fingerprint);
+    char fingerprint[9];
+    pubkey_fingerprint(s_id_pub, fingerprint);
     printf("[IDENTITY] Signing key %s%s\n", fingerprint, stored ? "" : " (newly generated)");
 }
 
@@ -135,24 +134,32 @@ bool identity_ecdh(const uint8_t peer[MESH_CRYPTO_PUBKEY_SIZE],
     return s_id_ready && mesh_crypto_ecdh(s_id_priv, peer, secret);
 }
 
-void identity_fingerprint(char out[9])
+void pubkey_fingerprint(const uint8_t pub[MESH_CRYPTO_PUBKEY_SIZE], char out[9])
 {
     memcpy(out, "????????", 9);
-    if (!s_id_ready) return;
+    if (!pub) return;
     mesh_crypto_key_t head = { 0 };
-    memcpy(head.bytes, s_id_pub, sizeof head.bytes);
+    memcpy(head.bytes, pub, sizeof head.bytes);
     (void)mesh_crypto_key_fingerprint(&head, out);
 }
 
-bool pin_read(uint16_t node, uint8_t out[MESH_CRYPTO_PUBKEY_SIZE])
+void identity_fingerprint(char out[9])
+{
+    if (s_id_ready) pubkey_fingerprint(s_id_pub, out);
+    else memcpy(out, "????????", 9);
+}
+
+esp_err_t pin_read(uint16_t node, uint8_t out[MESH_CRYPTO_PUBKEY_SIZE])
 {
     nvs_handle_t h = 0;
-    if (nvs_open("meshroom", NVS_READONLY, &h) != ESP_OK) return false;
+    esp_err_t e = nvs_open("meshroom", NVS_READONLY, &h);
+    if (e != ESP_OK) return e;
     char key[12]; snprintf(key, sizeof key, "pk%u", (unsigned)node);
     size_t n = MESH_CRYPTO_PUBKEY_SIZE;
-    bool ok = nvs_get_blob(h, key, out, &n) == ESP_OK && n == MESH_CRYPTO_PUBKEY_SIZE;
+    e = nvs_get_blob(h, key, out, &n);
     nvs_close(h);
-    return ok;
+    if (e != ESP_OK) return e;
+    return n == MESH_CRYPTO_PUBKEY_SIZE ? ESP_OK : ESP_ERR_INVALID_SIZE;
 }
 
 bool pin_write(uint16_t node, const uint8_t pub[MESH_CRYPTO_PUBKEY_SIZE])
@@ -174,4 +181,30 @@ bool pin_forget(uint16_t node)
     (void)nvs_commit(h);
     nvs_close(h);
     return e == ESP_OK;
+}
+
+void pin_list(void)
+{
+    nvs_iterator_t it = NULL;
+    unsigned count = 0;
+    esp_err_t e = nvs_entry_find("nvs", "meshroom", NVS_TYPE_BLOB, &it);
+    while (e == ESP_OK) {
+        nvs_entry_info_t info;
+        if (nvs_entry_info(it, &info) == ESP_OK && strncmp(info.key, "pk", 2) == 0) {
+            char *end = NULL;
+            unsigned long node = strtoul(info.key + 2, &end, 10);
+            if (end && *end == '\0' && node >= 1 && node <= 9999) {
+                uint8_t pub[MESH_CRYPTO_PUBKEY_SIZE];
+                char fingerprint[9];
+                if (pin_read((uint16_t)node, pub) == ESP_OK) {
+                    pubkey_fingerprint(pub, fingerprint);
+                    printf("[IDENTITY] Pinned node %u key %s\n", (unsigned)node, fingerprint);
+                    ++count;
+                }
+            }
+        }
+        e = nvs_entry_next(&it);
+    }
+    if (it) nvs_release_iterator(it);
+    if (!count) printf("[IDENTITY] No pinned node keys.\n");
 }

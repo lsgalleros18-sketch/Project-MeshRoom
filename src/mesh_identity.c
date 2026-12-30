@@ -23,7 +23,12 @@ bool mesh_identity_observe(mesh_identity_table_t *table, uint16_t node,
     for (unsigned i = 0; i < MESH_IDENTITY_LIMIT; ++i) {
         mesh_identity_entry_t *e = &table->entries[i];
         if (e->used && e->node == node && strlen(e->user) == length &&
-            memcmp(e->user, user, length) == 0) { slot = e; break; }
+            memcmp(e->user, user, length) == 0) {
+            /* A failed/unverified record must not remove verified status. */
+            if (e->verified && !verified) return false;
+            slot = e;
+            break;
+        }
         if (!slot && (!e->used || expired(e, now_ms))) slot = e;
     }
     if (!slot) {

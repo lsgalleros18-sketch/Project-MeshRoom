@@ -51,9 +51,9 @@ int main(void)
     }
     assert(saw_1234 && saw_5678);
 
-    /* A later unsigned record drops that pair's verification again. */
-    assert(mesh_identity_observe(&table, 5678, "alice", 5, false, 2000));
-    assert(!mesh_identity_node(&table, "alice", 5678, 2000));
+    /* A failed/unverified record cannot remove an existing verified entry. */
+    assert(!mesh_identity_observe(&table, 5678, "alice", 5, false, 2000));
+    assert(mesh_identity_node(&table, "alice", 5678, 2000));
     assert(mesh_identity_node(&table, "alice", 1234, 2000));
 
     /* Malformed announcements are refused, never stored. */

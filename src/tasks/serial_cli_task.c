@@ -56,6 +56,7 @@ static void print_help(void)
     printf("key set <64 hex>             Store a shared key, then reboot\n");
     printf("neighbours                   List nodes heard and their RSSI\n");
     printf("identity                     Show the signing key in use\n");
+    printf("identity pins                List pinned nodes and key fingerprints\n");
     printf("identity forget <node>       Drop a peer's pinned key so it re-pins\n");
     printf("radio                        Show frequency and TX power\n");
     printf("radio freq <hz>              Store a frequency, then reboot\n");
@@ -167,6 +168,10 @@ static void process_serial_line(char *line)
     }
 
     if (strcasecmp(verb, "identity") == 0) {
+        if (fields >= 2 && strcasecmp(argument, "pins") == 0) {
+            pin_list();
+            return;
+        }
         if (fields >= 3 && strcasecmp(argument, "forget") == 0) {
             unsigned long node = strtoul(text, NULL, 10);
             if (node < 1 || node > 9999) {

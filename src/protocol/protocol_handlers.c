@@ -22,29 +22,45 @@ void handle_identity_frame(const mesh_v3_frame_t *frame)
 {
     mesh_identity_view_t identity;
     if (!mesh_v3_identity_decode(frame->payload, frame->payload_length, &identity)) return;
+    /* A record may only speak for the node that transmitted it. */
+    if (identity.node != frame->origin_node) return;
     char user[MESH_V3_MAX_TO_BYTES + 1];
     memcpy(user, identity.user, identity.user_length); user[identity.user_length] = 0;
-    bool verified = false, pinned_now = false;
-    /* A record may only speak for the node that transmitted it. */
-    if (identity.node == frame->origin_node) {
-        uint8_t message[64], pinned[MESH_CRYPTO_PUBKEY_SIZE];
-        size_t message_length = 0;
-        if (mesh_identity_signed_bytes(identity.node, user, identity.user_length,
-                identity.issued, message, sizeof message, &message_length) &&
-            mesh_crypto_identity_verify(identity.pubkey, message, message_length,
-                                        identity.signature)) {
-            if (!pin_read(identity.node, pinned)) pinned_now = verified = pin_write(identity.node, identity.pubkey);
-            else if (memcmp(pinned, identity.pubkey, sizeof pinned) == 0) verified = true;
-            else printf("[SECURITY] Node %u signed as a different key; record ignored (identity forget %u to re-pin)\n",
-                        (unsigned)identity.node, (unsigned)identity.node);
+    uint8_t message[64], pinned[MESH_CRYPTO_PUBKEY_SIZE];
+    size_t message_length = 0;
+    /* A failed record is dropped here: it must not replace or unverify the
+     * account pin already held for this node. */
+    if (!mesh_identity_signed_bytes(identity.node, user, identity.user_length,
+            identity.issued, message, sizeof message, &message_length) ||
+        !mesh_crypto_identity_verify(identity.pubkey, message, message_length,
+                                     identity.signature)) return;
+    bool pinned_now = false;
+    esp_err_t pin = pin_read(identity.node, pinned);
+    if (pin == ESP_ERR_NVS_NOT_FOUND) {
+        if (!pin_write(identity.node, identity.pubkey)) {
+            printf("[IDENTITY] Node %u key pin write failed; record ignored\n", (unsigned)identity.node);
+            return;
         }
+        char fingerprint[9];
+        pubkey_fingerprint(identity.pubkey, fingerprint);
+        printf("[IDENTITY] Node %u key %s first seen\n", (unsigned)identity.node, fingerprint);
+        pinned_now = true;
+    } else if (pin == ESP_OK) {
+        if (memcmp(pinned, identity.pubkey, sizeof pinned) != 0) {
+            printf("[SECURITY] Node %u signed as a different key; record ignored (identity forget %u to re-pin)\n",
+                   (unsigned)identity.node, (unsigned)identity.node);
+            return;
+        }
+    } else {
+        printf("[IDENTITY] Node %u pin read failed (%s); record ignored\n",
+               (unsigned)identity.node, esp_err_to_name(pin));
+        return;
     }
     xSemaphoreTake(s_neighbour_mutex, portMAX_DELAY);
     (void)mesh_identity_observe(&s_identity, frame->origin_node, user,
-        identity.user_length, verified, (uint32_t)(esp_timer_get_time() / 1000));
+        identity.user_length, true, (uint32_t)(esp_timer_get_time() / 1000));
     xSemaphoreGive(s_neighbour_mutex);
-    printf("[RX] Node %u serves account %s%s\n", (unsigned)frame->origin_node, user,
-           verified ? "" : " (unverified)");
+    printf("[RX] Node %u serves account %s\n", (unsigned)frame->origin_node, user);
     if (pinned_now) receive_release_held(identity.node);
 }
 
@@ -118,7 +134,7 @@ void handle_route_frame(const mesh_v3_frame_t *frame)
      * silence is cheaper than a log line per bad frame. */
     if (!mesh_route_decode(frame->payload, frame->payload_length, &record, &signature) ||
         !mesh_route_record_acceptable(&record, frame->origin_node) ||
-        !pin_read(record.origin, pinned) ||
+        pin_read(record.origin, pinned) != ESP_OK ||
         !mesh_route_verify(&record, signature, pinned)) return;
     xSemaphoreTake(s_route_mutex, portMAX_DELAY);
     bool stored = mesh_route_table_observe(&s_route_table, &record,

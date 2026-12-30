@@ -33,7 +33,7 @@ static bool dm_key(uint16_t peer_node, const char *account_name, uint8_t flags,
 {
     uint8_t peer[MESH_CRYPTO_PUBKEY_SIZE], secret[MESH_CRYPTO_KEY_SIZE];
     (void)flags;
-    return pin_read(peer_node, peer) && identity_ecdh(peer, secret) &&
+    return pin_read(peer_node, peer) == ESP_OK && identity_ecdh(peer, secret) &&
            /* No account keeps the node-level key: a zero-length salt makes the
             * KDF use its fixed domain salt. */
            mesh_crypto_kdf(secret, MESH_DM_SEALED_AAD, key->bytes,
