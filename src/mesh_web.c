@@ -501,6 +501,21 @@ static esp_err_t auth_save_locked(void)
     nvs_close(h);
     return e;
 }
+/* shortcut: auth_save_locked writes many keys, so a failed save can leave NVS partly updated; one versioned blob is the full fix. */
+static mesh_auth_t s_auth_checkpoint;
+/* Called under s_storage_lock after a mutation. On save failure the RAM state
+ * goes back to the snapshot and one save attempt restores the old NVS keys. */
+static esp_err_t auth_save_or_rollback_locked(bool changed)
+{
+    if(!changed)return ESP_OK;
+    esp_err_t e=auth_save_locked();
+    if(e!=ESP_OK){
+        s_auth=s_auth_checkpoint;
+        esp_err_t restore=auth_save_locked();
+        if(restore!=ESP_OK)ESP_LOGE(TAG,"account rollback save failed: %s",esp_err_to_name(restore));
+    }
+    return e;
+}
 /* Users live in NVS beside the node identity: a factory reset removes them, and
  * re-provisioning re-enters the same credentials rather than inventing a new
  * password. Only the salted verifier is stored; the password never arrives. */
@@ -623,11 +638,12 @@ static esp_err_t users_handler(httpd_req_t *r)
     uint8_t salt[MESH_AUTH_SALT],verifier[MESH_AUTH_VERIFIER];
     if(!auth_hex_decode(salt_hex,salt,sizeof salt)||!auth_hex_decode(verifier_hex,verifier,sizeof verifier))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    s_auth_checkpoint=s_auth;
     /* An existing name is a password change, not a create: letting add_user
      * overwrite it here would silently flip its admin flag. */
     bool exists=mesh_auth_user(&s_auth,name)!=NULL;
     bool ok=!exists&&mesh_auth_add_user(&s_auth,name,false,salt,verifier);
-    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    esp_err_t e=auth_save_or_rollback_locked(ok);
     xSemaphoreGive(s_storage_lock);
     if(exists)return send_status_json(r,409,"Conflict","{\"error\":\"user_exists\"}");
     if(!ok)return send_status_json(r,409,"Conflict","{\"error\":\"user_limit_or_invalid_name\"}");
@@ -666,10 +682,11 @@ static esp_err_t users_remove_handler(httpd_req_t *r)
     char body[MAX_BODY+1],name[MESH_AUTH_NAME];int got=receive_body(r,body);
     if(got<0||!json_field(body,(size_t)got,"user",name,sizeof name))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    s_auth_checkpoint=s_auth;
     const mesh_auth_user_t *u=mesh_auth_user(&s_auth,name);
     bool known=u!=NULL,builtin=known&&u->builtin;
     bool ok=known&&mesh_auth_remove_user(&s_auth,name);
-    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    esp_err_t e=auth_save_or_rollback_locked(ok);
     xSemaphoreGive(s_storage_lock);
     if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
     if(builtin)return send_status_json(r,409,"Conflict","{\"error\":\"builtin_admin\"}");
@@ -687,11 +704,12 @@ static esp_err_t users_password_handler(httpd_req_t *r)
     uint8_t salt[MESH_AUTH_SALT],verifier[MESH_AUTH_VERIFIER];
     if(!auth_hex_decode(salt_hex,salt,sizeof salt)||!auth_hex_decode(verifier_hex,verifier,sizeof verifier))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    s_auth_checkpoint=s_auth;
     const mesh_auth_user_t *u=mesh_auth_user(&s_auth,name);
     bool known=u!=NULL;
     /* The built-in admin can change its password; the change is saved in NVS. */
     bool ok=known&&mesh_auth_set_verifier(&s_auth,name,salt,verifier);
-    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    esp_err_t e=auth_save_or_rollback_locked(ok);
     xSemaphoreGive(s_storage_lock);
     if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
     if(e!=ESP_OK){ESP_LOGE(TAG,"password persistence failed: %s",esp_err_to_name(e));return send_json(r,500,"{\"error\":\"storage_write_failed\"}");}
@@ -730,10 +748,11 @@ static esp_err_t register_handler(httpd_req_t *r)
     uint8_t salt[MESH_AUTH_SALT],verifier[MESH_AUTH_VERIFIER];
     if(!auth_hex_decode(salt_hex,salt,sizeof salt)||!auth_hex_decode(verifier_hex,verifier,sizeof verifier))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    s_auth_checkpoint=s_auth;
     bool open=s_registration_open;
     bool exists=mesh_auth_user(&s_auth,name)!=NULL;
     bool ok=open&&!exists&&mesh_auth_add_user(&s_auth,name,false,salt,verifier);
-    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    esp_err_t e=auth_save_or_rollback_locked(ok);
     xSemaphoreGive(s_storage_lock);
     if(!open)return send_status_json(r,403,"Forbidden","{\"error\":\"registration_closed\"}");
     if(exists)return send_status_json(r,409,"Conflict","{\"error\":\"user_exists\"}");
@@ -749,10 +768,11 @@ static esp_err_t users_enable_handler(httpd_req_t *r)
     if(got<0||!json_field(body,(size_t)got,"user",name,sizeof name)||!json_field(body,(size_t)got,"enabled",value,sizeof value))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     bool enable=!strcmp(value,"true")||!strcmp(value,"1");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    s_auth_checkpoint=s_auth;
     const mesh_auth_user_t *u=mesh_auth_user(&s_auth,name);
     bool known=u!=NULL,builtin=known&&u->builtin;
     bool ok=known&&mesh_auth_set_enabled(&s_auth,name,enable);
-    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    esp_err_t e=auth_save_or_rollback_locked(ok);
     xSemaphoreGive(s_storage_lock);
     if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
     if(builtin)return send_status_json(r,409,"Conflict","{\"error\":\"builtin_admin\"}");
@@ -769,10 +789,11 @@ static esp_err_t users_role_handler(httpd_req_t *r)
     if(got<0||!json_field(body,(size_t)got,"user",name,sizeof name)||!json_field(body,(size_t)got,"admin",value,sizeof value))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_request\"}");
     bool make_admin=!strcmp(value,"true")||!strcmp(value,"1");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    s_auth_checkpoint=s_auth;
     const mesh_auth_user_t *u=mesh_auth_user(&s_auth,name);
     bool known=u!=NULL,builtin=known&&u->builtin;
     bool ok=known&&mesh_auth_set_admin(&s_auth,name,make_admin);
-    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    esp_err_t e=auth_save_or_rollback_locked(ok);
     xSemaphoreGive(s_storage_lock);
     if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
     if(builtin)return send_status_json(r,409,"Conflict","{\"error\":\"builtin_admin\"}");
@@ -789,10 +810,11 @@ static esp_err_t users_display_handler(httpd_req_t *r)
     trim_name(display);
     if(*display&&!name_valid(display,strlen(display)))return send_status_json(r,400,"Bad Request","{\"error\":\"invalid_display_name\"}");
     xSemaphoreTake(s_storage_lock,portMAX_DELAY);
+    s_auth_checkpoint=s_auth;
     const mesh_auth_user_t *u=mesh_auth_user(&s_auth,name);
     bool known=u!=NULL,builtin=known&&u->builtin;
     bool ok=known&&mesh_auth_set_display(&s_auth,name,display);
-    esp_err_t e=ok?auth_save_locked():ESP_OK;
+    esp_err_t e=auth_save_or_rollback_locked(ok);
     xSemaphoreGive(s_storage_lock);
     if(!known)return send_status_json(r,404,"Not Found","{\"error\":\"unknown_user\"}");
     if(builtin)return send_status_json(r,409,"Conflict","{\"error\":\"builtin_admin\"}");
